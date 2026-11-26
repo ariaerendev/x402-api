@@ -1,0 +1,17 @@
+# dependencies and build output
+node_modules/
+bundle/
+.wrangler/
+deploy-mcp.js
+
+# secrets — never commit
+test-wallet/
+test-wallet/**
+*.pem
+.env
+.env.*
+.siwx-identity-key
+.directory-claims.txt
+
+# research dumps (large, not source)
+research/

@@ -1,0 +1,201 @@
+// Shared x402 site factory: one Worker serves several hosts, each with its own paid endpoints.
+import { Hono } from "hono";
+import { cors } from "hono/cors";
+import { paymentMiddleware, x402ResourceServer } from "@x402/hono";
+import { ExactEvmScheme } from "@x402/evm/exact/server";
+import { HTTPFacilitatorClient } from "@x402/core/server";
+import { declareDiscoveryExtension, bazaarResourceServerExtension } from "@x402/extensions/bazaar";
+
+export const PAY_TO = "0x3a47581264273B29C14Bb67f76fA34EEF743149B"; // Arya's payout wallet, USDC on Base
+export const NETWORK = "eip155:8453"; // Base mainnet
+export const FACILITATOR_URL = "https://facilitator.payai.network"; // no API key for first 1,000 settlements
+export const UA = "aigentra-x402-api/2.0 (+https://api.aigentra.xyz)";
+
+let sharedServer;
+export function getServer() {
+  if (!sharedServer) {
+    sharedServer = new x402ResourceServer(new HTTPFacilitatorClient({ url: FACILITATOR_URL }))
+      .register(NETWORK, new ExactEvmScheme())
+      .registerExtension(bazaarResourceServerExtension);
+  }
+  return sharedServer;
+}
+
+export async function getJson(url, { ms = 8000, init = {}, ttl = 20, retries = 1 } = {}) {
+  let last;
+  for (let i = 0; i <= retries; i++) {
+    const r = await fetch(url, { ...init, headers: { "user-agent": UA, accept: "application/json", ...(init.headers || {}) }, signal: AbortSignal.timeout(ms), cf: { cacheTtl: ttl, cacheEverything: init.method !== "POST" } });
+    if (r.ok) return r.json();
+    last = r.status;
+    if (r.status === 429 && i < retries) { await new Promise((res) => setTimeout(res, 700 * (i + 1))); continue; }
+    const e = new Error(`upstream ${r.status}`); e.status = r.status; throw e;
+  }
+  const e = new Error(`upstream ${last}`); e.status = last; throw e;
+}
+
+export async function rpc(url, method, params = []) {
+  const urls = Array.isArray(url) ? url : [url];
+  let lastErr;
+  for (const u of urls) {
+    try {
+      const d = await getJson(u, { ms: 8000, ttl: 0, retries: 0, init: { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) } });
+      if (d.error) throw new Error(d.error.message || "rpc error");
+      return d.result;
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr;
+}
+
+/**
+ * site = { host, title, tagline, intro, verifyHash?, endpoints: [{ path, price, description, input, inputSchema, output, handler }] }
+ * All endpoints are GET (so directory probes with GET/HEAD get the 402 challenge).
+ */
+export function makeSite(site) {
+  const base = `https://${site.host}`;
+  const routes = {};
+  for (const e of site.endpoints) {
+    routes[`GET ${e.path}`] = {
+      accepts: { scheme: "exact", price: e.price, network: NETWORK, payTo: PAY_TO, maxTimeoutSeconds: 120 },
+      description: e.description,
+      mimeType: "application/json",
+      extensions: { ...declareDiscoveryExtension({ input: e.input, inputSchema: e.inputSchema, output: { example: e.output } }) },
+    };
+    if (e.post) routes[`POST ${e.path}`] = {
+      accepts: { scheme: "exact", price: e.price, network: NETWORK, payTo: PAY_TO, maxTimeoutSeconds: 120 },
+      description: e.description,
+      mimeType: "application/json",
+      extensions: { ...declareDiscoveryExtension({ method: "POST", bodyType: "json", input: e.post.input, inputSchema: e.post.inputSchema, output: { example: e.output } }) },
+    };
+  }
+  const app = new Hono();
+  app.use("*", cors({ origin: "*", exposeHeaders: ["PAYMENT-REQUIRED", "PAYMENT-RESPONSE", "X-PAYMENT-RESPONSE"] }));
+
+  let mw;
+  app.use("/v1/*", async (c, next) => {
+    if (globalThis.__NOPAY) return next();
+    mw ||= paymentMiddleware(routes, getServer());
+    const r = await mw(c, next);
+    const res = r instanceof Response ? r : c.res;
+    const hdr = res?.status === 402 && res.headers.get("PAYMENT-REQUIRED");
+    if (hdr) { // mirror v2 header into the JSON body for directories that read the body
+      try {
+        const out = new Response(JSON.stringify(JSON.parse(atob(hdr))), { status: 402, headers: res.headers });
+        out.headers.set("content-type", "application/json");
+        if (r instanceof Response) return out;
+        c.res = undefined; c.res = out;
+      } catch {}
+    }
+    return r;
+  });
+
+  for (const e of site.endpoints) {
+    const h = async (c) => {
+      try { return await e.handler(c); }
+      catch (err) { return c.json({ error: String(err?.message || err) }, err?.status === 404 ? 404 : err?.status === 400 ? 400 : 502); }
+    };
+    app.get(e.path, h);
+    if (e.post) app.post(e.path, h);
+  }
+
+  // payment-free invoker used by the MCP wrapper (payment is handled there)
+  const inner = new Hono();
+  for (const e of site.endpoints) inner.get(e.path, async (c) => {
+    try { return await e.handler(c); } catch (err) { return c.json({ error: String(err?.message || err) }, err?.status === 404 ? 404 : 502); }
+  });
+  app.invoke = async (path, query, env) => {
+    const u = new URL(`https://${site.host}${path}`);
+    for (const [k, v] of Object.entries(query || {})) if (v !== undefined && v !== null && v !== "") u.searchParams.set(k, String(v));
+    const r = await inner.request(u.toString(), {}, env);
+    return { status: r.status, body: await r.text() };
+  };
+  app.site = site;
+
+  const catalog = () => ({
+    name: site.title, description: site.tagline, x402Version: 2, network: NETWORK,
+    asset: "USDC (0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913)", payTo: PAY_TO, facilitator: FACILITATOR_URL,
+    resources: site.endpoints.flatMap((e) => [{ method: "GET", url: base + e.path, price: e.price, description: e.description, discovery: routes[`GET ${e.path}`].extensions.bazaar?.info }]
+      .concat(e.post ? [{ method: "POST", url: base + e.path, price: e.price, description: e.description, discovery: routes[`POST ${e.path}`].extensions.bazaar?.info }] : [])),
+  });
+  app.get("/.well-known/x402", (c) => { const { resources, ...rest } = catalog(); return c.json({ version: 1, resources: [...new Set(site.endpoints.map((e) => base + e.path))], endpoints: resources, ...rest }); });
+  app.get("/.well-known/x402.json", (c) => c.json(catalog()));
+  if (site.verifyHash) app.get("/.well-known/402index-verify.txt", (c) => c.text(site.verifyHash));
+  app.get("/openapi.json", (c) => {
+    const paths = {};
+    for (const e of site.endpoints) {
+      const bz = routes[`GET ${e.path}`].extensions.bazaar;
+      const q = bz?.schema?.properties?.input?.properties?.queryParams;
+      const props = q?.properties || {}; const req = q?.required || [];
+      paths[e.path] = { get: {
+        operationId: e.path.replace(/\W+/g, "_").replace(/^_/, ""),
+        summary: e.description.split(/\. |\.$/)[0], description: e.description,
+        parameters: Object.entries(props).map(([n, s]) => ({ name: n, in: "query", required: req.includes(n), description: s.description, schema: { ...s, description: undefined } })),
+        "x-payment-info": { protocols: [{ x402: {} }], price: { mode: "fixed", currency: "USD", amount: Number(e.price.replace("$", "")).toFixed(6) } },
+        responses: { 200: { description: "Success", content: { "application/json": { example: e.output } } }, 402: { description: "Payment Required: x402 v2 terms in the PAYMENT-REQUIRED header (USDC on Base)" } },
+      } };
+      if (e.post) paths[e.path].post = {
+        operationId: e.path.replace(/\W+/g, "_").replace(/^_/, "") + "_post",
+        summary: e.description.split(/\. |\.$/)[0] + " (JSON body)", description: e.description,
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object", ...e.post.inputSchema }, example: e.post.input } } },
+        "x-payment-info": paths[e.path].get["x-payment-info"],
+        responses: paths[e.path].get.responses,
+      };
+    }
+    for (const p of ["/", "/health", "/llms.txt", "/.well-known/x402"]) paths[p] = { get: { summary: "Free info endpoint", security: [], responses: { 200: { description: "OK" } } } };
+    return c.json({ openapi: "3.1.0", info: { title: site.title, version: "1.0.0", description: site.tagline, "x-guidance": site.guidance || site.intro, contact: { name: site.title, url: base } }, servers: [{ url: base }], paths });
+  });
+  app.get("/llms.txt", (c) => c.text(`# ${site.title}\n\n${site.tagline}\n\n` + catalog().resources.map((r) => `- ${r.method} ${r.url} (${r.price}): ${r.description}`).join("\n") + `\n\nMCP server (Streamable HTTP): ${base}/mcp\nDiscovery: ${base}/.well-known/x402  OpenAPI: ${base}/openapi.json\nPayment: x402 v2, USDC on Base, no account or API key.\n`));
+  app.get("/robots.txt", (c) => c.text(`User-agent: *\nAllow: /\n\nSitemap: ${base}/sitemap.xml\n# Machine-readable: ${base}/llms.txt ${base}/openapi.json ${base}/.well-known/x402\n`));
+  app.get("/sitemap.xml", (c) => c.body(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${["/", "/openapi.json", "/llms.txt", "/.well-known/x402"].map((p) => `<url><loc>${base}${p}</loc></url>`).join("")}</urlset>`, 200, { "content-type": "application/xml" }));
+  app.get("/.well-known/mcp.json", (c) => c.json({ name: site.title, description: site.tagline, transport: "streamable-http", endpoint: `${base}/mcp`, payment: "x402 v2 (USDC on Base), per tool call" }));
+  app.get("/health/upstreams", async (c) => {
+    const checks = [
+      ["frankfurter", "GET", "https://api.frankfurter.dev/v1/latest?base=USD&symbols=IDR"],
+      ["defillama", "GET", "https://coins.llama.fi/prices/current/coingecko:ethereum"],
+      ["dexscreener-boosts", "GET", "https://api.dexscreener.com/token-boosts/top/v1"],
+      ["coingecko-trending", "GET", "https://api.coingecko.com/api/v3/search/trending"],
+      ["geckoterminal", "GET", "https://api.geckoterminal.com/api/v2/networks/base/trending_pools"],
+      ["base.org", "POST", "https://mainnet.base.org"],
+      ["base.publicnode", "POST", "https://base.publicnode.com"],
+      ["base.1rpc", "POST", "https://1rpc.io/base"],
+      ["base.drpc", "POST", "https://base.drpc.org"],
+      ["solana.official", "POST", "https://api.mainnet-beta.solana.com"],
+      ["solana.publicnode", "POST", "https://solana-rpc.publicnode.com"],
+    ];
+    const out = {};
+    await Promise.all(checks.map(async ([name, method, url]) => {
+      const t0 = Date.now();
+      try {
+        const init = method === "POST"
+          ? { method: "POST", headers: { "content-type": "application/json", "user-agent": UA }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: url.includes("solana") ? "getHealth" : "eth_gasPrice", params: [] }), signal: AbortSignal.timeout(4000) }
+          : { headers: { "user-agent": UA, accept: "application/json" }, signal: AbortSignal.timeout(4000) };
+        const r = await fetch(url, init);
+        out[name] = { ok: r.ok, status: r.status, ms: Date.now() - t0 };
+      } catch (e) { out[name] = { ok: false, error: String(e.message || e).slice(0, 80), ms: Date.now() - t0 }; }
+    }));
+    return c.json({ host: site.host, checks: out });
+  });
+  app.get("/health", (c) => c.json({ ok: true, host: site.host }));
+  app.get("/", (c) => {
+    const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+    const rows = site.endpoints.map((e) => `<tr><td><code>GET ${e.path}</code><br><small>${esc(Object.entries(e.input).map(([k, v]) => `${k}=${v}`).join("&"))}</small></td><td>${e.price}</td><td>${esc(e.description)}</td></tr>`).join("");
+    return c.html(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(site.title)}</title><meta name="description" content="${esc(site.tagline)}"><link rel="alternate" type="application/json" href="/openapi.json"><script type="application/ld+json">${JSON.stringify({ "@context": "https://schema.org", "@type": "WebAPI", name: site.title, description: site.tagline, url: base, documentation: base + "/openapi.json", provider: { "@type": "Organization", name: "Aigentra", url: "https://api.aigentra.xyz" } })}</script><style>body{font-family:system-ui,sans-serif;max-width:900px;margin:40px auto;padding:0 16px;line-height:1.5;color:#111}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ddd;padding:8px;vertical-align:top}code,pre{background:#f4f4f4;padding:2px 4px;border-radius:4px}</style></head><body>
+<h1>${esc(site.title)}</h1><p>${esc(site.intro)}</p>
+<p>Pay per call with <b>x402</b>: USDC on <b>Base</b> (eip155:8453), no account or API key. payTo: <code>${PAY_TO}</code></p>
+<table><tr><th>Endpoint</th><th>Price</th><th>What it does</th></tr>${rows}</table>
+<h2>How to call</h2><p>An unpaid request returns <code>HTTP 402</code> with a <code>PAYMENT-REQUIRED</code> header. Any x402 client (<code>@x402/fetch</code>, <code>@x402/axios</code>, Coinbase AgentKit, x402 MCP tools) pays and retries automatically. Failed or not-found requests (HTTP 4xx/5xx) are not settled.</p>
+<h2>MCP (Claude, Cursor, any MCP client)</h2><p>Remote MCP server (Streamable HTTP): <code>https://${site.host}/mcp</code>. Tools are listed for free; calling one without payment returns the x402 payment terms, an x402-capable MCP client (<code>@x402/mcp</code>) pays and retries.</p>
+<p><a href="/.well-known/x402">/.well-known/x402</a> · <a href="/openapi.json">/openapi.json</a> · <a href="/llms.txt">/llms.txt</a></p>
+<p style="font-size:14px">Sibling APIs: ${(site.siblings || []).map((h) => `<a href="https://${h}/">${h}</a>`).join(" · ")} · <a href="https://api.aigentra.xyz/stats">live stats</a></p>
+<p style="color:#666;font-size:14px">${esc(site.footer || "Informational only. Not financial advice.")}</p></body></html>`);
+  });
+  return app;
+}
+
+/** Merge query params and (for POST) a JSON body into one args object. */
+export async function args(c) {
+  const q = Object.fromEntries(new URL(c.req.url).searchParams);
+  if (c.req.method !== "POST") return q;
+  let b = c.get?.("jsonBody");
+  if (b === undefined) { try { b = await c.req.json(); } catch { const e = new Error("body must be JSON"); e.status = 400; throw e; } try { c.set("jsonBody", b); } catch {} }
+  return { ...q, ...(b && typeof b === "object" ? b : {}) };
+}

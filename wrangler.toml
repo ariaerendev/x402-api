@@ -1,0 +1,12 @@
+name = "x402-api"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+routes = [
+  { pattern = "api.aigentra.xyz", custom_domain = true },
+  { pattern = "api.ariaeren.dev", custom_domain = true },
+  { pattern = "api.yukiyaki.id", custom_domain = true },
+  { pattern = "api.zenzen.fun", custom_domain = true },
+  { pattern = "api.rektlabs.fun", custom_domain = true },
+]
