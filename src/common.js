@@ -143,9 +143,22 @@ export function makeSite(site) {
     for (const p of ["/", "/health", "/llms.txt", "/.well-known/x402"]) paths[p] = { get: { summary: "Free info endpoint", security: [], responses: { 200: { description: "OK" } } } };
     return c.json({ openapi: "3.1.0", info: { title: site.title, version: "1.0.0", description: site.tagline, "x-guidance": site.guidance || site.intro, contact: { name: site.title, url: base } }, servers: [{ url: base }], paths });
   });
-  app.get("/llms.txt", (c) => c.text(`# ${site.title}\n\n${site.tagline}\n\n` + catalog().resources.map((r) => `- ${r.method} ${r.url} (${r.price}): ${r.description}`).join("\n") + `\n\nMCP server (Streamable HTTP): ${base}/mcp\nDiscovery: ${base}/.well-known/x402  OpenAPI: ${base}/openapi.json\nPayment: x402 v2, USDC on Base, no account or API key.\n`));
+  app.get("/llms.txt", (c) => c.text(`# ${site.title}\n\n${site.tagline}\n\n` + catalog().resources.map((r) => `- ${r.method} ${r.url} (${r.price}): ${r.description}`).join("\n") + `\n\nMCP server (Streamable HTTP): ${base}/mcp\nDiscovery: ${base}/.well-known/x402  OpenAPI: ${base}/openapi.json  Agent guide: ${base}/agents.md  Agent card: ${base}/.well-known/agent-card.json\nPayment: x402 v2, USDC on Base, no account or API key.\n`));
+  // Agent-facing usage guide (same idea as skill.md / agents.md used by other x402 sellers).
+  const agentsMd = (c) => {
+    const eps = site.endpoints.map((e) => `### ${e.path}  (${e.price} USDC)\n${e.description}\n\nExample: \`GET ${base}${e.path}?${new URLSearchParams(e.input || {}).toString()}\`\n`).join("\n");
+    return c.text(`# ${site.title} for agents\n\n${site.tagline}\n\nPay per call in USDC on Base via x402 v2. No account, no API key, no signup. Failed calls (HTTP 4xx/5xx) are not settled.\n\n## How to call\n\n1. Call the endpoint without payment. You get HTTP 402 with a PAYMENT-REQUIRED header (base64 JSON: price, asset, payTo, network eip155:8453).\n2. Sign an EIP-3009 USDC authorization (the facilitator pays the gas, you need no ETH) and repeat the call with the PAYMENT-SIGNATURE header. Any x402 client does this automatically (@x402/fetch, @x402/axios, AgentKit, @x402/mcp).\n3. HTTP 200 returns the data; the PAYMENT-RESPONSE header carries the settlement transaction.\n\nMCP (Streamable HTTP): ${base}/mcp  (tools are free to list; calls are paid).\nDiscovery: ${base}/.well-known/x402  OpenAPI: ${base}/openapi.json  Agent card: ${base}/.well-known/agent-card.json\npayTo: ${PAY_TO}\n\n## Endpoints\n\n${eps}`);
+  };
+  for (const p of ["/agents.md", "/skill.md", "/.well-known/agents.md"]) app.get(p, agentsMd);
   app.get("/robots.txt", (c) => c.text(`User-agent: *\nAllow: /\n\nSitemap: ${base}/sitemap.xml\n# Machine-readable: ${base}/llms.txt ${base}/openapi.json ${base}/.well-known/x402\n`));
-  app.get("/sitemap.xml", (c) => c.body(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${["/", "/openapi.json", "/llms.txt", "/.well-known/x402"].map((p) => `<url><loc>${base}${p}</loc></url>`).join("")}</urlset>`, 200, { "content-type": "application/xml" }));
+  app.get("/sitemap.xml", (c) => c.body(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${["/", "/openapi.json", "/llms.txt", "/agents.md", "/.well-known/agent-card.json", "/.well-known/x402"].map((p) => `<url><loc>${base}${p}</loc></url>`).join("")}</urlset>`, 200, { "content-type": "application/xml" }));
+  // A2A-style agent card (directory bots probe these paths); free, describes the paid skills.
+  const agentCard = (c) => c.json({ protocolVersion: "0.3.0", name: site.title, description: site.tagline, url: `${base}/mcp`, preferredTransport: "JSONRPC", version: "1.0.0",
+    provider: { organization: "AriaErenStudio", url: "https://ariaeren.dev" }, documentationUrl: `${base}/llms.txt`,
+    capabilities: { streaming: false, pushNotifications: false }, defaultInputModes: ["application/json", "text/plain"], defaultOutputModes: ["application/json"],
+    payment: { protocol: "x402", version: 2, network: NETWORK, asset: "USDC", payTo: PAY_TO, facilitator: FACILITATOR_URL, discovery: `${base}/.well-known/x402`, openapi: `${base}/openapi.json` },
+    skills: site.endpoints.map((e) => ({ id: e.path.replace(/^\/v1\//, "").replace(/\W+/g, "_"), name: e.path, description: `${e.description} (${e.price} per call, x402 USDC on Base)`, tags: ["x402", "paid-api"], examples: [`GET ${base}${e.path}?${new URLSearchParams(e.input || {}).toString()}`] })) });
+  for (const p of ["/.well-known/agent-card.json", "/.well-known/agent.json", "/v1/agent-card.json", "/v1/agent.json"]) app.get(p, agentCard);
   app.get("/.well-known/mcp.json", (c) => c.json({ name: site.title, description: site.tagline, transport: "streamable-http", endpoint: `${base}/mcp`, payment: "x402 v2 (USDC on Base), per tool call" }));
   app.get("/health/upstreams", async (c) => {
     const checks = [
