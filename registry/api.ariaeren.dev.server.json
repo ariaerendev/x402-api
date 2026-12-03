@@ -1,0 +1,18 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "dev.ariaeren/api",
+  "title": "AriaEren Dev Utilities",
+  "description": "Pay-per-call dev tools: hash, JWT, regex, QR, PII redact, injection check. x402 USDC.",
+  "repository": {
+    "url": "https://github.com/ariaerendev/x402-api",
+    "source": "github"
+  },
+  "version": "1.0.0",
+  "websiteUrl": "https://api.ariaeren.dev",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://api.ariaeren.dev/mcp"
+    }
+  ]
+}

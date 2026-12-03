@@ -1,0 +1,18 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "fun.rektlabs/api",
+  "title": "REKTLABS Token Risk",
+  "description": "Pay-per-call token rekt-risk score, trending boosted tokens, new profiles. x402 USDC.",
+  "repository": {
+    "url": "https://github.com/ariaerendev/x402-api",
+    "source": "github"
+  },
+  "version": "1.0.0",
+  "websiteUrl": "https://api.rektlabs.fun",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://api.rektlabs.fun/mcp"
+    }
+  ]
+}

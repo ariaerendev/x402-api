@@ -145,3 +145,7 @@ The endpoints are listed on [x402scan](https://www.x402scan.com), [x402dash](htt
 ## License
 
 MIT
+
+## MCP registry listings
+
+Each host's MCP server is published in the official MCP Registry (namespace verified by DNS TXT on the domain): `xyz.aigentra/api`, `dev.ariaeren/api`, `id.yukiyaki/api`, `fun.zenzen/api`, `fun.rektlabs/api`. Metadata lives in [`registry/`](registry/). Agent guides: `/agents.md`, `/skill.md`; A2A card: `/.well-known/agent-card.json`.

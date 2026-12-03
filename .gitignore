@@ -15,3 +15,6 @@ test-wallet/**
 
 # research dumps (large, not source)
 research/
+
+.mcp-registry-key*
+.tools/

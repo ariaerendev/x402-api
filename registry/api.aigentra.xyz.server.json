@@ -1,0 +1,18 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "xyz.aigentra/api",
+  "title": "Aigentra x402 API",
+  "description": "Pay-per-call LLM chat, images, embeddings, prices, web reader. USDC on Base via x402.",
+  "repository": {
+    "url": "https://github.com/ariaerendev/x402-api",
+    "source": "github"
+  },
+  "version": "1.0.0",
+  "websiteUrl": "https://api.aigentra.xyz",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://api.aigentra.xyz/mcp"
+    }
+  ]
+}
