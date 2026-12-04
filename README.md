@@ -142,6 +142,10 @@ Deploy with [Wrangler](https://developers.cloudflare.com/workers/wrangler/) (`np
 
 The endpoints are listed on [x402scan](https://www.x402scan.com), [x402dash](https://x402dash.com), [402index](https://402index.io), and [Agent402](https://agent402.tools). PayAI's catalog picks them up after a settled payment.
 
+Also on [PayAPI Market](https://payapi.market/api/search-hacker-news-stories-via-algolia-for-a-query-title-url-points) (settlement-verified routes, for example [rekt-risk score](https://payapi.market/api/heuristic-rekt-risk-score-0-safe-ish-to-100-rekt-for-a-token-address-on-any) and [new DexScreener token profiles](https://payapi.market/api/newest-token-profiles-published-on-dexscreener-up-to-30-chain-token)) and [x402 List](https://x402-list.com/services/aigentra-x402-apis).
+
+[![Listed on PayAPI Market](https://payapi.market/badge/search-hacker-news-stories-via-algolia-for-a-query-title-url-points.svg)](https://payapi.market/api/search-hacker-news-stories-via-algolia-for-a-query-title-url-points)
+
 ## License
 
 MIT
