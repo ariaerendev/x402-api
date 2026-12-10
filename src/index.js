@@ -16,6 +16,8 @@ const OPENAI_MODELS = { object: "list", data: [
 ], note: "Pay per call with x402 (USDC on Base). No API key: call the endpoint, get HTTP 402, pay, retry. Docs: https://api.aigentra.xyz/llms.txt" };
 
 export const defs = [aigentra, ariaeren, yukiyaki, zenzen, rektlabs];
+const SITE_TAGS = { "api.aigentra.xyz": ["agent-api"], "api.ariaeren.dev": ["developer-tools"], "api.yukiyaki.id": ["indonesia"], "api.zenzen.fun": ["onchain"], "api.rektlabs.fun": ["crypto"] };
+for (const d of defs) d.tags = SITE_TAGS[d.host];
 for (const d of defs) d.siblings = defs.map((x) => x.host).filter((h) => h !== d.host);
 const apps = {};
 const get = (host) => (apps[host] ||= makeSite(defs.find((d) => d.host === host)));
@@ -54,6 +56,9 @@ export default {
       const alias = { "/v1/openai/chat/completions": "/v1/chat/completions", "/chat/completions": "/v1/chat/completions", "/v1/openai/embeddings": "/v1/embeddings", "/v1/openai/images/generations": "/v1/images/generations" }[path];
       if (alias) { const u = new URL(request.url); u.pathname = alias; request = new Request(u.toString(), request); path = alias; }
     }
+    // Directory bots probe these under /v1 and get 404s: serve the same free docs.
+    const docAlias = { "/v1/openapi.json": "/openapi.json", "/v1/llms.txt": "/llms.txt", "/v1/x402.json": "/.well-known/x402.json", "/v1/.well-known/x402": "/.well-known/x402", "/.well-known/openapi.json": "/openapi.json" }[path];
+    if (docAlias && (request.method === "GET" || request.method === "HEAD")) { const u = new URL(request.url); u.pathname = docAlias; request = new Request(u.toString(), request); path = docAlias; }
     const res = await get(def.host).fetch(request, env, ctx);
     if (path.startsWith("/v1/")) {
       const kind = classify(request, res);
