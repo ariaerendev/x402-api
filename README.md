@@ -28,6 +28,8 @@ Each host also serves free `/health`, `/llms.txt`, `/robots.txt`, and `/sitemap.
 | Path | Price | Notes |
 | --- | --- | --- |
 | `POST` or `GET` `/v1/chat/completions` | $0.0015 | OpenAI-compatible chat. Models: `llama-3.1-8b` (default), `sea-lion-27b` (Southeast Asian languages, incl. Indonesian), `mistral-small-24b`, `llama-3.2-3b` |
+| `POST` or `GET` `/v1/chat/large` | $0.003 | OpenAI-compatible chat on larger models: `gpt-oss-120b` (default), `llama-3.3-70b`, `gemma-4-26b`, `glm-4.7-flash`; up to 2,048 output tokens |
+| `GET` `/v1/ai/answer` | $0.005 | Cited short answer grounded in live Wikipedia (en/id) via a 70B model |
 | `POST` or `GET` `/v1/images/generations` | $0.008 | OpenAI-compatible images. FLUX.1 schnell, 1024×1024 JPEG as `data[0].b64_json` |
 | `POST` or `GET` `/v1/embeddings` | $0.001 | OpenAI-compatible embeddings. `bge-m3` (multilingual, 1024-d, default) or `bge-small-en` |
 | `/v1/crypto/price` | $0.002 | Live token prices in USD (optional IDR), CoinGecko id or `chain:contract` |

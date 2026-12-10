@@ -10,6 +10,7 @@ import { track, classify, uaClass, statsResponse } from "./stats.js";
 
 const OPENAI_MODELS = { object: "list", data: [
   ...["llama-3.1-8b", "sea-lion-27b", "mistral-small-24b", "llama-3.2-3b"].map((id) => ({ id, object: "model", created: 1795000000, owned_by: "aigentra", endpoint: "/v1/chat/completions", pricing: { per_call_usd: 0.0015, protocol: "x402", network: "base", asset: "USDC" } })),
+  ...["gpt-oss-120b", "llama-3.3-70b", "gemma-4-26b", "glm-4.7-flash"].map((id) => ({ id, object: "model", created: 1795000000, owned_by: "aigentra", endpoint: "/v1/chat/large", pricing: { per_call_usd: 0.003, protocol: "x402", network: "base", asset: "USDC" } })),
   { id: "bge-m3", object: "model", created: 1795000000, owned_by: "aigentra", endpoint: "/v1/embeddings", pricing: { per_call_usd: 0.001, protocol: "x402", network: "base", asset: "USDC" } },
   { id: "bge-small-en", object: "model", created: 1795000000, owned_by: "aigentra", endpoint: "/v1/embeddings", pricing: { per_call_usd: 0.001, protocol: "x402", network: "base", asset: "USDC" } },
   { id: "flux-1-schnell", object: "model", created: 1795000000, owned_by: "aigentra", endpoint: "/v1/images/generations", pricing: { per_call_usd: 0.008, protocol: "x402", network: "base", asset: "USDC" } },
@@ -53,7 +54,7 @@ export default {
         ctx.waitUntil(track(env, { host: def.host, path: "/v1/models", kind: "ok_unpaid", ua: uaClass(request) }));
         return new Response(JSON.stringify(OPENAI_MODELS), { headers: { "content-type": "application/json", "access-control-allow-origin": "*", "cache-control": "public, max-age=3600" } });
       }
-      const alias = { "/v1/openai/chat/completions": "/v1/chat/completions", "/chat/completions": "/v1/chat/completions", "/v1/openai/embeddings": "/v1/embeddings", "/v1/openai/images/generations": "/v1/images/generations" }[path];
+      const alias = { "/v1/openai/chat/completions": "/v1/chat/completions", "/chat/completions": "/v1/chat/completions", "/v1/openai/embeddings": "/v1/embeddings", "/v1/openai/chat/large": "/v1/chat/large", "/v1/openai/images/generations": "/v1/images/generations" }[path];
       if (alias) { const u = new URL(request.url); u.pathname = alias; request = new Request(u.toString(), request); path = alias; }
     }
     // Directory bots probe these under /v1 and get 404s: serve the same free docs.

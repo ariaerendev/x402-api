@@ -1,5 +1,6 @@
 import { NodeHtmlMarkdown } from "node-html-markdown";
 import { getJson, UA, args } from "../common.js";
+import { chatLarge, aiAnswer } from "./aigentra-extra.js";
 
 async function usdToIdr() {
   const d = await getJson("https://api.frankfurter.dev/v1/latest?base=USD&symbols=IDR");
@@ -251,6 +252,8 @@ export default {
         return c.json({ object: "list", model: alias, dimensions: vecs[0].length, data: vecs.map((v, i) => ({ object: "embedding", index: i, embedding: v })) });
       },
     },
+    chatLarge,
+    aiAnswer,
   ],
   footer: "Data: DefiLlama, ECB (frankfurter.dev), OpenAlex, Hacker News (Algolia), Wikipedia. AI endpoints run on open models via Cloudflare Workers AI. Informational only, not financial advice.",
 };
