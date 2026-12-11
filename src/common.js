@@ -64,6 +64,8 @@ export function makeSite(site) {
       ...meta(e),
       extensions: { ...declareDiscoveryExtension({ input: e.input, inputSchema: e.inputSchema, output: { example: e.output } }) },
     };
+    // GET-only endpoints also accept POST (JSON or form body merged into the query) so POST-first agents get a 402, not a 404.
+    if (!e.post) routes[`POST ${e.path}`] = { accepts: { scheme: "exact", price: e.price, network: NETWORK, payTo: PAY_TO, maxTimeoutSeconds: 120 }, description: e.description, mimeType: "application/json" };
     if (e.post) routes[`POST ${e.path}`] = {
       accepts: { scheme: "exact", price: e.price, network: NETWORK, payTo: PAY_TO, maxTimeoutSeconds: 120 },
       description: e.description,
@@ -100,6 +102,15 @@ export function makeSite(site) {
     };
     app.get(e.path, h);
     if (e.post) app.post(e.path, h);
+    else app.post(e.path, async (c) => {
+      let body = {};
+      try { const t = await c.req.raw.clone().text(); if (t) body = (c.req.header("content-type") || "").includes("json") || /^\s*[{\[]/.test(t) ? JSON.parse(t) : Object.fromEntries(new URLSearchParams(t)); } catch {}
+      const url = new URL(c.req.url);
+      if (body && typeof body === "object" && !Array.isArray(body)) for (const [k, v] of Object.entries(body)) if (v != null) url.searchParams.set(k, typeof v === "object" ? JSON.stringify(v) : String(v));
+      const q = Object.fromEntries(url.searchParams);
+      const req = new Proxy(c.req, { get(t, p) { if (p === "query") return (k) => (k === undefined ? q : q[k]); if (p === "url") return url.toString(); const v = Reflect.get(t, p, t); return typeof v === "function" ? v.bind(t) : v; } });
+      return h(new Proxy(c, { get(t, p) { if (p === "req") return req; const v = Reflect.get(t, p, t); return typeof v === "function" ? v.bind(t) : v; } }));
+    });
   }
 
   // payment-free invoker used by the MCP wrapper (payment is handled there)
