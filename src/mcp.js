@@ -24,7 +24,8 @@ async function buildServer(sites, env) {
       const props = Object.entries(e.inputSchema?.properties || {});
       const req = e.inputSchema?.required || [];
       const shape = {};
-      for (const [k, v] of props) { let z0 = z.string().describe(v.description || k); shape[k] = req.includes(k) ? z0 : z0.optional(); }
+      // All args optional at the schema layer so unpaid probes (empty args) get the x402 challenge instead of a validation error; the endpoint still rejects missing required args with 400, and failed calls are never settled.
+      for (const [k, v] of props) shape[k] = z.string().optional().describe((req.includes(k) ? "Required. " : "") + (v.description || k));
       const name = sites.length > 1 ? `${app.site.host.split(".")[1]}_${toolName(e.path)}` : toolName(e.path);
       server.registerTool(name, { description: `${e.description} Price ${e.price} USDC per call (x402, Base).`, inputSchema: shape, annotations: { readOnlyHint: true, openWorldHint: true } },
         paid(async (args) => {
