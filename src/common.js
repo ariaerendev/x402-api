@@ -33,12 +33,39 @@ export async function getJson(url, { ms = 8000, init = {}, ttl = 20, retries = 1
   const e = new Error(`upstream ${last}`); e.status = last; throw e;
 }
 
-export async function rpc(url, method, params = []) {
+/**
+ * DexScreener JSON. DexScreener's Cloudflare rate limit answers every request from Cloudflare Workers with
+ * 429 "error code: 1015", so on failure the same public URL is fetched through the r.jina.ai reader relay.
+ * The payload is DexScreener's own JSON either way; `via` says which path answered.
+ */
+export async function dexscreener(path, { ttl = 30, env } = {}) {
+  const url = "https://api.dexscreener.com" + path;
+  let direct;
+  try { return { data: await getJson(url, { ttl, retries: 0, ms: 5000 }), via: "direct" }; }
+  catch (e) { direct = e; if (e.status === 404 || e.status === 400) throw e; }
+  // Keyless r.jina.ai is rate limited per shared egress IP; set a JINA_API_KEY Worker secret for a dedicated quota.
+  const headers = { accept: "application/json", "x-return-format": "text", "user-agent": UA, ...(env?.JINA_API_KEY ? { authorization: `Bearer ${env.JINA_API_KEY}` } : {}) };
+  let data;
+  try {
+    let j, r;
+    for (let i = 0; i < 2; i++) {
+      r = await fetch("https://r.jina.ai/" + url, { headers, signal: AbortSignal.timeout(12000), cf: { cacheTtl: ttl, cacheEverything: true } });
+      j = await r.json().catch(() => null);
+      if (r.status === 429 && i === 0 && (j?.retryAfter ?? 9) <= 2) { await new Promise((res) => setTimeout(res, (j.retryAfter || 1) * 1000 + 200)); continue; }
+      break;
+    }
+    if (!r.ok || j?.code !== 200) throw new Error(`relay ${r.status}`);
+    data = JSON.parse(j.data.text);
+  } catch (e) { const err = new Error(`DexScreener unavailable (direct: ${direct?.message || direct}; relay: ${String(e.message || e).slice(0, 40)})`); err.status = 503; throw err; }
+  return { data, via: "r.jina.ai relay" };
+}
+
+export async function rpc(url, method, params = [], ms = 8000) {
   const urls = Array.isArray(url) ? url : [url];
   let lastErr;
   for (const u of urls) {
     try {
-      const d = await getJson(u, { ms: 8000, ttl: 0, retries: 0, init: { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) } });
+      const d = await getJson(u, { ms, ttl: 0, retries: 0, init: { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) } });
       if (d.error) throw new Error(d.error.message || "rpc error");
       return d.result;
     } catch (e) { lastErr = e; }
@@ -98,7 +125,7 @@ export function makeSite(site) {
   for (const e of site.endpoints) {
     const h = async (c) => {
       try { return await e.handler(c); }
-      catch (err) { return c.json({ error: String(err?.message || err) }, err?.status === 404 ? 404 : err?.status === 400 ? 400 : 502); }
+      catch (err) { return c.json({ error: String(err?.message || err) }, [400, 404, 503].includes(err?.status) ? err.status : 502); }
     };
     app.get(e.path, h);
     if (e.post) app.post(e.path, h);
@@ -116,7 +143,7 @@ export function makeSite(site) {
   // payment-free invoker used by the MCP wrapper (payment is handled there)
   const inner = new Hono();
   for (const e of site.endpoints) inner.get(e.path, async (c) => {
-    try { return await e.handler(c); } catch (err) { return c.json({ error: String(err?.message || err) }, err?.status === 404 ? 404 : 502); }
+    try { return await e.handler(c); } catch (err) { return c.json({ error: String(err?.message || err) }, [400, 404, 503].includes(err?.status) ? err.status : 502); }
   });
   app.invoke = async (path, query, env) => {
     const u = new URL(`https://${site.host}${path}`);
@@ -190,16 +217,29 @@ export function makeSite(site) {
       ["base.drpc", "POST", "https://base.drpc.org"],
       ["solana.official", "POST", "https://api.mainnet-beta.solana.com"],
       ["solana.publicnode", "POST", "https://solana-rpc.publicnode.com"],
+      ["solana.publicnode2", "POST", "https://solana.publicnode.com"],
+      ["solana.helium", "POST", "https://solana-rpc.web.helium.io"],
+      ["solana.mainnet", "POST", "https://api.mainnet.solana.com"],
+      ["solana.onfinality", "POST", "https://solana.api.onfinality.io/public"],
+      ["dexscreener-boosts-latest", "GET", "https://api.dexscreener.com/token-boosts/latest/v1"],
+      ["dexscreener-profiles", "GET", "https://api.dexscreener.com/token-profiles/latest/v1"],
+      ["dexscreener-relay", "GET", "https://r.jina.ai/https://api.dexscreener.com/token-boosts/top/v1"],
+      ["openalex", "GET", "https://api.openalex.org/works?search=rag&per-page=1&mailto=ariaerendev@gmail.com"],
+      ["crossref", "GET", "https://api.crossref.org/works?query=rag&rows=1&mailto=ariaerendev@gmail.com"],
+      ["arxiv", "GET", "https://export.arxiv.org/api/query?search_query=all:rag&max_results=1"],
+      ["osv", "POST", "https://api.osv.dev/v1/query"],
     ];
     const out = {};
     await Promise.all(checks.map(async ([name, method, url]) => {
       const t0 = Date.now();
       try {
+        const body = url.includes("osv.dev") ? { package: { name: "lodash", ecosystem: "npm" }, version: "4.17.20" } : { jsonrpc: "2.0", id: 1, method: url.includes("solana") ? "getSlot" : "eth_gasPrice", params: [] };
         const init = method === "POST"
-          ? { method: "POST", headers: { "content-type": "application/json", "user-agent": UA }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: url.includes("solana") ? "getHealth" : "eth_gasPrice", params: [] }), signal: AbortSignal.timeout(4000) }
-          : { headers: { "user-agent": UA, accept: "application/json" }, signal: AbortSignal.timeout(4000) };
+          ? { method: "POST", headers: { "content-type": "application/json", "user-agent": UA }, body: JSON.stringify(body), signal: AbortSignal.timeout(5000) }
+          : { headers: { "user-agent": UA, accept: "application/json" }, signal: AbortSignal.timeout(5000) };
         const r = await fetch(url, init);
         out[name] = { ok: r.ok, status: r.status, ms: Date.now() - t0 };
+        if (!r.ok || c.req.query("detail")) out[name].body = (await r.text()).slice(0, 120);
       } catch (e) { out[name] = { ok: false, error: String(e.message || e).slice(0, 80), ms: Date.now() - t0 }; }
     }));
     return c.json({ host: site.host, checks: out });

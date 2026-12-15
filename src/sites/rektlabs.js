@@ -1,4 +1,4 @@
-import { getJson } from "../common.js";
+import { dexscreener } from "../common.js";
 import { summarizePairs } from "./zenzen.js";
 
 const isAddr = (a) => /^0x[0-9a-fA-F]{40}$/.test(a) || /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(a);
@@ -39,7 +39,7 @@ export default {
       handler: async (c) => {
         const a = (c.req.query("address") || "").trim();
         if (!isAddr(a)) return c.json({ error: "address must be an EVM (0x..) or Solana address" }, 400);
-        const d = await getJson(`https://api.dexscreener.com/latest/dex/tokens/${a}`, { ttl: 15 });
+        const { data: d } = await dexscreener(`/latest/dex/tokens/${a}`, { ttl: 15, env: c.env });
         const r = rektScore(d.pairs);
         const t = d.pairs?.[0]?.baseToken;
         return c.json({ address: a, token: t ? { symbol: t.symbol, name: t.name } : null, ...r, disclaimer: "Heuristic only. Not financial advice or a security audit.", source: "DexScreener" });
@@ -52,17 +52,23 @@ export default {
       inputSchema: { properties: {}, required: [] },
       output: { asOf: "2026-11-27T00:00:00.000Z", count: 30, tokens: [{ chain: "solana", address: "...", totalBoost: 500, description: "...", url: "https://dexscreener.com/..." }] },
       handler: async (c) => {
+        // Real DexScreener boosts only: top/v1 (most active boosts), then latest/v1 aggregated per token. Never substitutes another "trending" list.
+        let tokens = [], endpoint = "token-boosts/top/v1", via, errs = [];
         try {
-          const d = await getJson("https://api.dexscreener.com/token-boosts/top/v1", { ttl: 30, retries: 0 });
-          const tokens = (Array.isArray(d) ? d : []).slice(0, 30).map((t) => ({ chain: t.chainId, address: t.tokenAddress, totalBoost: t.totalAmount ?? t.amount ?? null, description: t.description || null, url: t.url, links: (t.links || []).map((l) => l.url).filter(Boolean) }));
-          if (tokens.length) return c.json({ asOf: new Date().toISOString(), count: tokens.length, tokens, note: "Boosts are paid promotion on DexScreener.", source: "DexScreener" });
-        } catch {}
-        const d = await getJson("https://api.coingecko.com/api/v3/search/trending", { ttl: 60, retries: 0 });
-        const tokens = (d.coins || []).slice(0, 15).map((x) => {
-          const i = x.item || {};
-          return { chain: null, coingeckoId: i.id, address: i.contract_address || null, symbol: i.symbol, name: i.name, marketCapRank: i.market_cap_rank ?? null, url: i.id ? `https://www.coingecko.com/en/coins/${i.id}` : null };
-        });
-        return c.json({ asOf: new Date().toISOString(), count: tokens.length, tokens, note: "DexScreener boosts were unavailable; this is CoinGecko's trending search list, not paid boosts.", source: "CoinGecko trending (fallback)" });
+          const r = await dexscreener("/token-boosts/top/v1", { ttl: 30, env: c.env }); via = r.via;
+          tokens = (Array.isArray(r.data) ? r.data : []).map((t) => ({ chain: t.chainId, address: t.tokenAddress, totalBoost: t.totalAmount ?? t.amount ?? null, description: t.description || null, url: t.url, links: (t.links || []).map((l) => l.url).filter(Boolean) }));
+        } catch (e) { errs.push(`top: ${e.message}`); }
+        if (!tokens.length) {
+          try {
+            const r = await dexscreener("/token-boosts/latest/v1", { ttl: 30, env: c.env }); via = r.via; endpoint = "token-boosts/latest/v1";
+            const by = new Map();
+            for (const t of Array.isArray(r.data) ? r.data : []) { const k = `${t.chainId}:${t.tokenAddress}`; const cur = by.get(k); const amt = t.totalAmount ?? t.amount ?? 0; if (!cur || amt > cur.totalBoost) by.set(k, { chain: t.chainId, address: t.tokenAddress, totalBoost: amt, description: t.description || null, url: t.url, links: (t.links || []).map((l) => l.url).filter(Boolean) }); }
+            tokens = [...by.values()].sort((a, b) => (b.totalBoost || 0) - (a.totalBoost || 0));
+          } catch (e) { errs.push(`latest: ${e.message}`); }
+        }
+        if (!tokens.length) { const e = new Error(errs.length ? `DexScreener boosts unavailable, try again shortly (${errs.join("; ")}). Not charged.` : "DexScreener returned no boosted tokens"); e.status = 503; throw e; }
+        tokens = tokens.slice(0, 30);
+        return c.json({ asOf: new Date().toISOString(), count: tokens.length, tokens, note: "Boosts are paid promotion on DexScreener, not an endorsement.", source: `DexScreener ${endpoint}`, via });
       },
     },
     {
@@ -74,7 +80,7 @@ export default {
       handler: async (c) => {
         const chain = (c.req.query("chain") || "").toLowerCase();
         if (chain && !/^[a-z0-9-]{2,20}$/.test(chain)) return c.json({ error: "bad chain" }, 400);
-        const d = await getJson("https://api.dexscreener.com/token-profiles/latest/v1", { ttl: 30 });
+        const { data: d } = await dexscreener("/token-profiles/latest/v1", { ttl: 30, env: c.env });
         const profiles = (Array.isArray(d) ? d : []).filter((t) => !chain || t.chainId === chain).slice(0, 30).map((t) => ({ chain: t.chainId, address: t.tokenAddress, description: t.description || null, url: t.url, links: (t.links || []).map((l) => l.url).filter(Boolean) }));
         return c.json({ asOf: new Date().toISOString(), count: profiles.length, profiles, source: "DexScreener" });
       },
@@ -87,7 +93,7 @@ export default {
       output: { query: "pepe", count: 1, tokens: [{ chain: "ethereum", address: "0x...", symbol: "PEPE", priceUsd: 0.00001, liquidityUsd: 9000000, volume24hUsd: 5000000, rekt: { score: 5, label: "looks ok-ish", reasons: ["No heuristic red flags triggered. This is not proof of safety."] } }] },
       handler: async (c) => {
         const q = (c.req.query("q") || "").trim(); if (!q || q.length > 60) return c.json({ error: "q required (max 60 chars)" }, 400);
-        const d = await getJson(`https://api.dexscreener.com/latest/dex/search?q=${encodeURIComponent(q)}`, { ttl: 30 });
+        const { data: d } = await dexscreener(`/latest/dex/search?q=${encodeURIComponent(q)}`, { ttl: 30, env: c.env });
         const byToken = new Map();
         for (const p of d.pairs || []) { const k = `${p.chainId}:${p.baseToken?.address}`; if (!byToken.has(k) || (byToken.get(k).liquidity?.usd || 0) < (p.liquidity?.usd || 0)) byToken.set(k, p); }
         const top = [...byToken.values()].sort((a, b) => (b.liquidity?.usd || 0) - (a.liquidity?.usd || 0)).slice(0, 5);

@@ -97,7 +97,7 @@ export default {
       description: "Known security vulnerabilities for a package version from the OSV.dev database (npm, PyPI, Go, crates.io, Maven, NuGet, RubyGems, Packagist): advisory ids, aliases (CVE/GHSA), summary, severity and fixed versions. Use before suggesting or installing a dependency.",
       input: { ecosystem: "npm", name: "lodash", version: "4.17.20" },
       inputSchema: { properties: { ecosystem: { type: "string", description: "npm, PyPI, Go, crates.io, Maven, NuGet, RubyGems or Packagist" }, name: { type: "string", description: "Package name" }, version: { type: "string", description: "Exact version" } }, required: ["ecosystem", "name", "version"] },
-      output: { ecosystem: "npm", name: "lodash", version: "4.17.20", vulnerable: true, count: 1, advisories: [{ id: "GHSA-xxxx", aliases: ["CVE-2021-23337"], summary: "Command injection", severity: "HIGH", fixedIn: ["4.17.21"] }] },
+      output: { ecosystem: "npm", name: "lodash", version: "4.17.20", vulnerable: true, count: 1, advisories: [{ id: "GHSA-35jh-r3h4-6jhm", aliases: ["CVE-2021-23337"], summary: "Command Injection in lodash", severity: "HIGH", published: "2021-05-06T16:05:51Z", modified: "2024-02-05T00:00:00Z", fixedIn: ["4.17.21"], url: "https://osv.dev/vulnerability/GHSA-35jh-r3h4-6jhm" }], source: "OSV.dev" },
       handler: async (c) => {
         const eco = { npm: "npm", pypi: "PyPI", go: "Go", "crates.io": "crates.io", maven: "Maven", nuget: "NuGet", rubygems: "RubyGems", packagist: "Packagist" }[(c.req.query("ecosystem") || "").toLowerCase()];
         const name = (c.req.query("name") || "").trim(); const version = (c.req.query("version") || "").trim();
@@ -105,30 +105,55 @@ export default {
         const d = await getJson("https://api.osv.dev/v1/query", { ttl: 300, init: { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ package: { name, ecosystem: eco }, version }) } });
         const advisories = (d.vulns || []).slice(0, 25).map((v) => {
           const fixed = [...new Set((v.affected || []).flatMap((a) => (a.ranges || []).flatMap((r) => (r.events || []).filter((e) => e.fixed).map((e) => e.fixed))))];
-          return { id: v.id, aliases: v.aliases || [], summary: v.summary || null, severity: v.database_specific?.severity || null, published: v.published, fixedIn: fixed };
-        });
-        return c.json({ ecosystem: eco, name, version, vulnerable: (d.vulns || []).length > 0, count: (d.vulns || []).length, advisories, source: "OSV.dev" });
+          const cvss = (v.severity || []).find((x) => /^CVSS/.test(x.type));
+          // Every field is copied from the OSV record as-is (no invented values); url lets callers verify it.
+          return { id: v.id, aliases: v.aliases || [], summary: v.summary || null, severity: v.database_specific?.severity || null, cvss: cvss ? cvss.score : null, published: v.published || null, modified: v.modified || null, withdrawn: v.withdrawn || null, fixedIn: fixed, url: `https://osv.dev/vulnerability/${encodeURIComponent(v.id)}` };
+        }).sort((a, b) => String(a.published).localeCompare(String(b.published)));
+        return c.json({ ecosystem: eco, name, version, vulnerable: (d.vulns || []).length > 0, count: (d.vulns || []).length, advisories, queriedAt: new Date().toISOString(), source: "OSV.dev (api.osv.dev/v1/query)", note: "Dates and ids are OSV's own; recent advisories can carry current-year CVE ids. Open each url to verify." });
       },
     },
     {
       path: "/v1/text/pii-redact", price: "$0.002",
       description: "Detect and redact personal data in text before sending it to an LLM or log: emails, phone numbers (international and Indonesian), Indonesian NIK ID numbers, credit card numbers (Luhn-checked), IP addresses, JWTs and API-key-like tokens. Returns redacted text and findings. Pattern-based, up to 5,000 chars.",
-      input: { text: "Email budi@example.com, HP 0812-3456-7890, NIK 3171234567890001" },
-      inputSchema: { properties: { text: { type: "string", description: "Text to scan (max 5000 chars)" } }, required: ["text"] },
-      output: { redacted: "Email [EMAIL], HP [PHONE], NIK [NIK]", findings: [{ type: "EMAIL", count: 1 }], total: 3 },
+      input: { text: "Hi, I'm Budi Santoso. Email me at budi.santoso@gmail.com or WhatsApp +62 812-3456-7890. NIK 3174055207900003, card 4111 1111 1111 1111, login from 203.0.113.42." },
+      inputSchema: { properties: { text: { type: "string", description: "Text to scan (max 5000 chars)" }, style: { type: "string", enum: ["label", "mask", "remove"], description: "label: [EMAIL_1] (default); mask: keep a few characters, e.g. b***@gmail.com, ****-7890; remove: delete the value" } }, required: ["text"] },
+      output: { redacted: "Hi, I'm Budi Santoso. Email me at [EMAIL_1] or WhatsApp [PHONE_1]. NIK [NIK_1], card [CREDIT_CARD_1], login from [IP_ADDRESS_1].", style: "label", total: 5, counts: { EMAIL: 1, PHONE: 1, NIK: 1, CREDIT_CARD: 1, IP_ADDRESS: 1 }, findings: [{ type: "EMAIL", start: 34, end: 56, length: 22, replacement: "[EMAIL_1]", preview: "b***@gmail.com" }], inputChars: 160 },
       handler: async (c) => {
         const text = c.req.query("text") ?? ""; if (!text || text.length > 5000) return c.json({ error: "text required, max 5000 chars" }, 400);
+        const style = ["mask", "remove"].includes(c.req.query("style")) ? c.req.query("style") : "label";
         const luhn = (s) => { const d = s.replace(/\D/g, ""); if (d.length < 13 || d.length > 19) return false; let sum = 0, alt = false; for (let i = d.length - 1; i >= 0; i--) { let n = +d[i]; if (alt) { n *= 2; if (n > 9) n -= 9; } sum += n; alt = !alt; } return sum % 10 === 0; };
+        // Earlier rules win on overlap (a Luhn-valid 16-digit card is a card, not a NIK).
         const rules = [
           ["JWT", /\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{5,}\b/g], ["API_KEY", /\b(?:sk|pk|rk)[-_][A-Za-z0-9_-]{16,}\b|\bAKIA[0-9A-Z]{16}\b|\bghp_[A-Za-z0-9]{30,}\b/g],
-          ["EMAIL", /\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b/g], ["NIK", /\b\d{16}\b/g],
-          ["CREDIT_CARD", /\b(?:\d[ -]?){13,19}\b/g, luhn], ["IP_ADDRESS", /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g],
+          ["EMAIL", /\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b/g],
+          ["CREDIT_CARD", /\b(?:\d[ -]?){12,18}\d\b/g, luhn], ["NIK", /\b\d{16}\b/g],
+          ["IP_ADDRESS", /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g],
           ["PHONE", /(?<!\d)(?:\+?62|0)8\d{1,3}[ -]?\d{3,4}[ -]?\d{2,5}(?!\d)|(?<!\w)\+\d{1,3}[ -]?\(?\d{2,4}\)?[ -]?\d{3,4}[ -]?\d{3,4}(?!\d)/g],
         ];
-        let out = text; const counts = {};
-        for (const [type, re, check] of rules) out = out.replace(re, (m) => { if (check && !check(m)) return m; counts[type] = (counts[type] || 0) + 1; return `[${type}]`; });
-        const findings = Object.entries(counts).map(([type, count]) => ({ type, count }));
-        return c.json({ redacted: out, findings, total: findings.reduce((n, f) => n + f.count, 0) });
+        const spans = [];
+        for (const [type, re, check] of rules) for (const m of text.matchAll(re)) {
+          const start = m.index, end = start + m[0].length;
+          if (check && !check(m[0])) continue;
+          if (spans.some((s) => start < s.end && end > s.start)) continue;
+          spans.push({ type, start, end, value: m[0] });
+        }
+        spans.sort((a, b) => a.start - b.start);
+        const mask = (type, v) => {
+          if (type === "EMAIL") { const [u, d] = v.split("@"); return `${u[0]}***@${d}`; }
+          if (["PHONE", "CREDIT_CARD", "NIK"].includes(type)) { const digits = v.replace(/\D/g, ""); return `****${digits.slice(-4)}`; }
+          if (type === "IP_ADDRESS") return v.replace(/\.\d+\.\d+$/, ".*.*");
+          return `${v.slice(0, 4)}***`;
+        };
+        const counts = {}; let out = "", pos = 0;
+        const findings = spans.map((s) => {
+          counts[s.type] = (counts[s.type] || 0) + 1;
+          const preview = mask(s.type, s.value);
+          const replacement = style === "mask" ? preview : style === "remove" ? "" : `[${s.type}_${counts[s.type]}]`;
+          out += text.slice(pos, s.start) + replacement; pos = s.end;
+          return { type: s.type, start: s.start, end: s.end, length: s.end - s.start, replacement, preview };
+        });
+        out += text.slice(pos);
+        return c.json({ redacted: out, style, total: findings.length, counts, findings, inputChars: text.length, note: "start/end are character offsets in your original text; preview is a partial mask, the full value is never returned." });
       },
     },
     {

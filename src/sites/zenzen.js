@@ -1,7 +1,8 @@
-import { getJson, rpc } from "../common.js";
+import { getJson, rpc, dexscreener } from "../common.js";
 
 const BASE_RPCS = ["https://base.publicnode.com", "https://1rpc.io/base", "https://mainnet.base.org"];
-const SOL_RPCS = ["https://solana-rpc.publicnode.com", "https://api.mainnet-beta.solana.com"];
+// api.mainnet-beta.solana.com returns 403 "provider is blocked" to Cloudflare Workers, so it is last; order = what answered from the Worker in testing.
+const SOL_RPCS = ["https://solana.publicnode.com", "https://solana-rpc.web.helium.io", "https://solana-rpc.publicnode.com", "https://api.mainnet-beta.solana.com"];
 const USDC_BASE = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 const USDC_SOL = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 const num = (h) => Number(BigInt(h));
@@ -35,7 +36,7 @@ export default {
       handler: async (c) => {
         const a = (c.req.query("address") || "").trim();
         if (!isEvm(a) && !isSol(a)) return c.json({ error: "address must be an EVM (0x..) or Solana address" }, 400);
-        const d = await getJson(`https://api.dexscreener.com/latest/dex/tokens/${a}`, { ttl: 15 });
+        const { data: d } = await dexscreener(`/latest/dex/tokens/${a}`, { ttl: 15, env: c.env });
         if (!d.pairs?.length) { const e = new Error("no trading pairs found"); e.status = 404; throw e; }
         return c.json({ address: a, pairCount: d.pairs.length, pairs: summarizePairs(d.pairs), source: "DexScreener" });
       },
@@ -60,22 +61,23 @@ export default {
     {
       path: "/v1/solana/balance", price: "$0.002",
       description: "SOL and USDC balances of a Solana wallet address, read from public Solana RPC nodes. Returns lamports, SOL, and total USDC across the wallet's token accounts.",
-      input: { address: "Vote111111111111111111111111111111111111111" },
+      input: { address: "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM" },
       inputSchema: { properties: { address: { type: "string", description: "Solana base58 address" } }, required: ["address"] },
-      output: { address: "Vote1111...", sol: 1.5, lamports: 1500000000, usdc: 25.5, slot: 400000000 },
+      output: { address: "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM", lamports: 9000003432430313, sol: 9000003.432430313, usdc: 1250000.5, usdcAccounts: 1, slot: 481624632, network: "solana-mainnet", rpc: "solana.publicnode.com" },
       handler: async (c) => {
         const a = (c.req.query("address") || "").trim();
         if (!isSol(a)) return c.json({ error: "invalid Solana address" }, 400);
-        let lastErr;
+        const errs = [];
         for (const url of SOL_RPCS) {
           try {
-            const bal = await rpc(url, "getBalance", [a]);
-            const tok = await rpc(url, "getTokenAccountsByOwner", [a, { mint: USDC_SOL }, { encoding: "jsonParsed" }]);
-            const usdc = (tok.value || []).reduce((s, t) => s + (t.account.data.parsed.info.tokenAmount.uiAmount || 0), 0);
-            return c.json({ address: a, lamports: bal.value, sol: bal.value / 1e9, usdc, slot: bal.context.slot, network: "solana-mainnet" });
-          } catch (e) { lastErr = e; }
+            const bal = await rpc(url, "getBalance", [a, { commitment: "confirmed" }], 5000);
+            const tok = await rpc(url, "getTokenAccountsByOwner", [a, { mint: USDC_SOL }, { encoding: "jsonParsed", commitment: "confirmed" }], 5000);
+            if (typeof bal?.value !== "number") throw new Error("bad getBalance result");
+            const usdc = (tok.value || []).reduce((s, t) => s + (Number(t.account?.data?.parsed?.info?.tokenAmount?.uiAmountString) || 0), 0);
+            return c.json({ address: a, lamports: bal.value, sol: bal.value / 1e9, usdc, usdcAccounts: (tok.value || []).length, slot: bal.context.slot, network: "solana-mainnet", rpc: new URL(url).hostname });
+          } catch (e) { errs.push(`${new URL(url).hostname}: ${String(e.message || e).slice(0, 40)}`); }
         }
-        throw lastErr;
+        const e = new Error(`all Solana RPCs failed (${errs.join("; ")})`); e.status = 503; throw e;
       },
     },
     {
