@@ -53,14 +53,14 @@ export default {
       output: { asOf: "2026-11-27T00:00:00.000Z", count: 30, tokens: [{ chain: "solana", address: "...", totalBoost: 500, description: "...", url: "https://dexscreener.com/..." }] },
       handler: async (c) => {
         // Real DexScreener boosts only: top/v1 (most active boosts), then latest/v1 aggregated per token. Never substitutes another "trending" list.
-        let tokens = [], endpoint = "token-boosts/top/v1", via, errs = [];
+        let tokens = [], endpoint = "token-boosts/top/v1", via, fetchedAt, errs = [];
         try {
-          const r = await dexscreener("/token-boosts/top/v1", { ttl: 30, env: c.env }); via = r.via;
+          const r = await dexscreener("/token-boosts/top/v1", { ttl: 30, env: c.env }); via = r.via; fetchedAt = r.fetchedAt;
           tokens = (Array.isArray(r.data) ? r.data : []).map((t) => ({ chain: t.chainId, address: t.tokenAddress, totalBoost: t.totalAmount ?? t.amount ?? null, description: t.description || null, url: t.url, links: (t.links || []).map((l) => l.url).filter(Boolean) }));
         } catch (e) { errs.push(`top: ${e.message}`); }
         if (!tokens.length) {
           try {
-            const r = await dexscreener("/token-boosts/latest/v1", { ttl: 30, env: c.env }); via = r.via; endpoint = "token-boosts/latest/v1";
+            const r = await dexscreener("/token-boosts/latest/v1", { ttl: 30, env: c.env }); via = r.via; fetchedAt = r.fetchedAt; endpoint = "token-boosts/latest/v1";
             const by = new Map();
             for (const t of Array.isArray(r.data) ? r.data : []) { const k = `${t.chainId}:${t.tokenAddress}`; const cur = by.get(k); const amt = t.totalAmount ?? t.amount ?? 0; if (!cur || amt > cur.totalBoost) by.set(k, { chain: t.chainId, address: t.tokenAddress, totalBoost: amt, description: t.description || null, url: t.url, links: (t.links || []).map((l) => l.url).filter(Boolean) }); }
             tokens = [...by.values()].sort((a, b) => (b.totalBoost || 0) - (a.totalBoost || 0));
@@ -68,7 +68,7 @@ export default {
         }
         if (!tokens.length) { const e = new Error(errs.length ? `DexScreener boosts unavailable, try again shortly (${errs.join("; ")}). Not charged.` : "DexScreener returned no boosted tokens"); e.status = 503; throw e; }
         tokens = tokens.slice(0, 30);
-        return c.json({ asOf: new Date().toISOString(), count: tokens.length, tokens, note: "Boosts are paid promotion on DexScreener, not an endorsement.", source: `DexScreener ${endpoint}`, via });
+        return c.json({ asOf: fetchedAt || new Date().toISOString(), count: tokens.length, tokens, note: "Boosts are paid promotion on DexScreener, not an endorsement.", source: `DexScreener ${endpoint}`, via });
       },
     },
     {
@@ -80,9 +80,9 @@ export default {
       handler: async (c) => {
         const chain = (c.req.query("chain") || "").toLowerCase();
         if (chain && !/^[a-z0-9-]{2,20}$/.test(chain)) return c.json({ error: "bad chain" }, 400);
-        const { data: d } = await dexscreener("/token-profiles/latest/v1", { ttl: 30, env: c.env });
+        const { data: d, fetchedAt } = await dexscreener("/token-profiles/latest/v1", { ttl: 30, env: c.env });
         const profiles = (Array.isArray(d) ? d : []).filter((t) => !chain || t.chainId === chain).slice(0, 30).map((t) => ({ chain: t.chainId, address: t.tokenAddress, description: t.description || null, url: t.url, links: (t.links || []).map((l) => l.url).filter(Boolean) }));
-        return c.json({ asOf: new Date().toISOString(), count: profiles.length, profiles, source: "DexScreener" });
+        return c.json({ asOf: fetchedAt || new Date().toISOString(), count: profiles.length, profiles, source: "DexScreener" });
       },
     },
     {

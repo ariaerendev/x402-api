@@ -38,7 +38,23 @@ export async function getJson(url, { ms = 8000, init = {}, ttl = 20, retries = 1
  * 429 "error code: 1015", so on failure the same public URL is fetched through the r.jina.ai reader relay.
  * The payload is DexScreener's own JSON either way; `via` says which path answered.
  */
-export async function dexscreener(path, { ttl = 30, env } = {}) {
+const DEX_STALE_MAX_S = 600;
+const dexKey = (path) => new Request("https://dexscreener-last-good.internal" + path);
+async function dexRemember(path, data) {
+  try { await caches.default.put(dexKey(path), new Response(JSON.stringify({ t: Date.now(), data }), { headers: { "content-type": "application/json", "cache-control": "public, max-age=" + DEX_STALE_MAX_S } })); } catch {}
+}
+async function dexRecall(path) {
+  try { const r = await caches.default.match(dexKey(path)); if (!r) return null; const j = await r.json(); const age = Math.round((Date.now() - j.t) / 1000); return age <= DEX_STALE_MAX_S ? { data: j.data, via: "cache", fetchedAt: new Date(j.t).toISOString(), ageSeconds: age } : null; } catch { return null; }
+}
+
+/** DexScreener with a short last-good cache: for the boosts/profiles lists only, when both live paths fail, serve DexScreener's own JSON fetched at most 10 minutes ago (via "cache", with fetchedAt). */
+export async function dexscreener(path, opts = {}) {
+  if (!/^\/token-(boosts|profiles)\//.test(path)) return dexscreenerLive(path, opts);
+  try { const out = await dexscreenerLive(path, opts); await dexRemember(path, out.data); return out; }
+  catch (e) { if (e.status === 503) { const hit = await dexRecall(path); if (hit) return hit; } throw e; }
+}
+
+async function dexscreenerLive(path, { ttl = 30, env } = {}) {
   const url = "https://api.dexscreener.com" + path;
   let direct;
   try { return { data: await getJson(url, { ttl, retries: 0, ms: 5000 }), via: "direct" }; }
