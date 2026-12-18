@@ -166,7 +166,7 @@ export default {
     },
     {
       path: "/v1/wiki/summary", price: "$0.002",
-      description: "Wikipedia article summary for a title in any Wikipedia language (en, id, ja, ...): extract, description, thumbnail, canonical URL and last-edit time. Returns 404 (not charged) if the page does not exist.",
+      description: "Wikipedia article summary for a title in any Wikipedia language (en, id, ja, and more): extract, description, thumbnail, canonical URL and last-edit time. Returns 404 (not charged) if the page does not exist.",
       input: { title: "Jakarta", lang: "id" },
       inputSchema: { properties: { title: { type: "string", description: "Article title, e.g. Jakarta" }, lang: { type: "string", description: "Wikipedia language code, default en" } }, required: ["title"] },
       output: { title: "Jakarta", lang: "id", description: "ibu kota Indonesia", extract: "Daerah Khusus Ibukota Jakarta ...", thumbnail: "https://upload.wikimedia.org/...", url: "https://id.wikipedia.org/wiki/Jakarta", lastEdited: "2026-11-20T00:00:00Z" },

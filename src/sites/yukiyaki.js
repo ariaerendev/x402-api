@@ -65,7 +65,7 @@ export default {
     },
     {
       path: "/v1/jp/romaji", price: "$0.001",
-      description: "Convert Japanese hiragana and katakana to Hepburn romaji (e.g. ラーメン to raamen). Handles small kana, double consonants and long vowel marks. Kanji are not converted and are returned in 'unconverted'. Max 500 characters.",
+      description: "Convert Japanese hiragana and katakana to Hepburn romaji (for example, ラーメン to raamen). Handles small kana, double consonants and long vowel marks. Kanji are not converted and are returned in 'unconverted'. Max 500 characters.",
       input: { text: "すし てんぷら ラーメン" },
       inputSchema: { properties: { text: { type: "string", description: "Hiragana/katakana text (max 500 chars)" } }, required: ["text"] },
       output: { text: "すし てんぷら ラーメン", romaji: "sushi tempura raamen", unconverted: [] },

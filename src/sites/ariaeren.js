@@ -94,7 +94,7 @@ export default {
     },
     {
       path: "/v1/deps/advisories", price: "$0.003",
-      description: "Known security vulnerabilities for a package version from the OSV.dev database (npm, PyPI, Go, crates.io, Maven, NuGet, RubyGems, Packagist): advisory ids, aliases (CVE/GHSA), summary, severity and fixed versions. Use before suggesting or installing a dependency.",
+      description: "Known security vulnerabilities for a package version from the Open Source Vulnerabilities database (npm, PyPI, Go, Cargo, Maven, NuGet, RubyGems, Packagist): advisory ids, aliases (CVE/GHSA), summary, severity and fixed versions. Powered by OSV.dev; use before suggesting or installing a dependency.",
       input: { ecosystem: "npm", name: "lodash", version: "4.17.20" },
       inputSchema: { properties: { ecosystem: { type: "string", description: "npm, PyPI, Go, crates.io, Maven, NuGet, RubyGems or Packagist" }, name: { type: "string", description: "Package name" }, version: { type: "string", description: "Exact version" } }, required: ["ecosystem", "name", "version"] },
       output: { ecosystem: "npm", name: "lodash", version: "4.17.20", vulnerable: true, count: 1, advisories: [{ id: "GHSA-35jh-r3h4-6jhm", aliases: ["CVE-2021-23337"], summary: "Command Injection in lodash", severity: "HIGH", published: "2021-05-06T16:05:51Z", modified: "2024-02-05T00:00:00Z", fixedIn: ["4.17.21"], url: "https://osv.dev/vulnerability/GHSA-35jh-r3h4-6jhm" }], source: "OSV.dev" },
@@ -179,6 +179,65 @@ export default {
         for (const [signal, w, re] of R) { const m = text.match(re); if (m) { score += w; signals.push({ signal, match: m[0].slice(0, 80) }); } }
         score = Math.min(100, score);
         return c.json({ score, label: score >= 60 ? "likely injection" : score >= 30 ? "suspicious" : score > 0 ? "weak signals" : "no signals found", signals, note: "Heuristic only; absence of signals is not proof of safety." });
+      },
+    },
+    {
+      path: "/v1/domain/intel", price: "$0.002",
+      description: "DNS records (A, AAAA, MX, TXT, NS, SPF, DMARC) and RDAP domain registration info (registrar, creation and expiry dates, nameservers, status) for any public domain. Useful for company verification, security/phishing screening and email deliverability checks.",
+      input: { domain: "ariaeren.dev" },
+      inputSchema: { properties: { domain: { type: "string", description: "Domain name (e.g. example.com; URLs are normalized to hostname)" } }, required: ["domain"] },
+      output: { domain: "ariaeren.dev", dns: { a: ["104.21.0.1"], aaaa: [], mx: ["41 route3.mx.cloudflare.net."], ns: ["ns1.cloudflare.com."], txt: ["v=spf1 include:_spf.mx.cloudflare.net ~all"], dmarc: ["v=DMARC1; p=none;"] }, emailSecurity: { hasMx: true, hasSpf: true, hasDmarc: true }, rdap: { registrar: "Porkbun LLC", status: ["active"], created: "2025-01-01T00:00:00Z", updated: "2026-01-01T00:00:00Z", expires: "2027-01-01T00:00:00Z", nameservers: ["ns1.cloudflare.com"], dnssec: false }, sources: ["Cloudflare DoH", "rdap.org"] },
+      handler: async (c) => {
+        let raw = (c.req.query("domain") || "").trim().toLowerCase();
+        raw = raw.replace(/^https?:\/\//, "").split(/[/?#]/)[0].replace(/:\d+$/, "").replace(/\.$/, "");
+        if (!raw || raw.length > 253 || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(raw)) {
+          return c.json({ error: "valid public domain required (e.g. example.com)" }, 400);
+        }
+        const doh = async (name, type) => {
+          const d = await getJson(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(name)}&type=${type}`, {
+            init: { headers: { accept: "application/dns-json" } },
+            ttl: 300,
+          }).catch(() => null);
+          if (!d || !Array.isArray(d.Answer)) return [];
+          return d.Answer.map((a) => String(a.data || "").replace(/^"|"$/g, "")).filter(Boolean);
+        };
+        const [a, aaaa, mx, ns, txt, dmarc, rdapRaw] = await Promise.all([
+          doh(raw, "A"),
+          doh(raw, "AAAA"),
+          doh(raw, "MX"),
+          doh(raw, "NS"),
+          doh(raw, "TXT"),
+          doh(`_dmarc.${raw}`, "TXT"),
+          getJson(`https://rdap.org/domain/${encodeURIComponent(raw)}`, {
+            init: { headers: { accept: "application/rdap+json" } },
+            ttl: 3600,
+          }).catch(() => null),
+        ]);
+        const spf = txt.filter((t) => /^v=spf1\b/i.test(t));
+        const dmarcRecs = dmarc.filter((t) => /^v=DMARC1\b/i.test(t));
+        let rdap = null;
+        if (rdapRaw && rdapRaw.objectClassName === "domain") {
+          const events = Object.fromEntries((rdapRaw.events || []).map((e) => [e.eventAction, e.eventDate]));
+          const regEnt = (rdapRaw.entities || []).find((e) => Array.isArray(e.roles) && e.roles.includes("registrar"));
+          const vcard = regEnt?.vcardArray?.[1] || [];
+          const fnEntry = vcard.find((x) => Array.isArray(x) && x[0] === "fn");
+          rdap = {
+            registrar: fnEntry?.[3] || regEnt?.handle || null,
+            status: rdapRaw.status || [],
+            created: events.registration || null,
+            updated: events["last changed"] || null,
+            expires: events.expiration || null,
+            nameservers: (rdapRaw.nameservers || []).map((n) => n.ldhName).filter(Boolean),
+            dnssec: Boolean(rdapRaw.secureDNS?.delegationSigned),
+          };
+        }
+        return c.json({
+          domain: raw,
+          dns: { a, aaaa, mx, ns, txt, dmarc: dmarcRecs },
+          emailSecurity: { hasMx: mx.length > 0, hasSpf: spf.length > 0, spf: spf[0] || null, hasDmarc: dmarcRecs.length > 0, dmarc: dmarcRecs[0] || null },
+          rdap,
+          sources: rdap ? ["Cloudflare DoH", "rdap.org"] : ["Cloudflare DoH"],
+        });
       },
     },
   ],
