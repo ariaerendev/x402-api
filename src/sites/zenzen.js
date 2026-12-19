@@ -1,6 +1,6 @@
 import { getJson, rpc, dexscreener } from "../common.js";
 
-const BASE_RPCS = ["https://base.publicnode.com", "https://1rpc.io/base", "https://mainnet.base.org"];
+const BASE_RPCS = ["https://base.publicnode.com", "https://base.drpc.org", "https://1rpc.io/base", "https://mainnet.base.org"];
 // api.mainnet-beta.solana.com returns 403 "provider is blocked" to Cloudflare Workers, so it is last; order = what answered from the Worker in testing.
 const SOL_RPCS = ["https://solana.publicnode.com", "https://solana-rpc.web.helium.io", "https://solana-rpc.publicnode.com", "https://api.mainnet-beta.solana.com"];
 const USDC_BASE = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
@@ -92,6 +92,66 @@ export default {
         try { gp = await rpc(BASE_RPCS, "eth_gasPrice"); } catch { /* base fee is enough */ }
         if (!gp) throw new Error("upstream 429");
         return c.json({ block: num(blk.number), timestamp: new Date(num(blk.timestamp) * 1000).toISOString(), gasPriceGwei: num(gp) / 1e9, baseFeeGwei: blk.baseFeePerGas ? num(blk.baseFeePerGas) / 1e9 : null, network: "base" });
+      },
+    },
+    {
+      path: "/v1/base/tx", price: "$0.002",
+      description: "Inspect and decode a Base mainnet transaction hash including status, gas fee, block timestamp, and decoded ERC-20 and USDC Transfer events",
+      input: { hash: "0x643bb81140f88f6f89421bdff22dec9bf06908930424b22fc7b2f7c06c0c6695" },
+      inputSchema: { properties: { hash: { type: "string", description: "Base mainnet transaction hash (0x + 64 hex chars)" } }, required: ["hash"] },
+      output: { hash: "0x643bb81140f88f6f89421bdff22dec9bf06908930424b22fc7b2f7c06c0c6695", network: "base", status: "success", blockNumber: 39000000, timestamp: "2026-12-18T06:37:13.000Z", from: "0x...", to: "0x...", valueEth: 0, gasUsed: 65000, effectiveGasPriceGwei: 0.005, feeEth: 0.000000325, erc20Transfers: [{ token: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", symbol: "USDC", from: "0x...", to: "0x...", amountRaw: "2000", usdcAmount: 0.002 }], logCount: 2 },
+      handler: async (c) => {
+        const hash = (c.req.query("hash") || "").trim();
+        if (!/^0x[0-9a-fA-F]{64}$/.test(hash)) return c.json({ error: "hash must be a 0x-prefixed 64-hex-char Base transaction hash" }, 400);
+        const [tx, receipt] = await Promise.all([
+          rpc(BASE_RPCS, "eth_getTransactionByHash", [hash]),
+          rpc(BASE_RPCS, "eth_getTransactionReceipt", [hash]).catch(() => null),
+        ]);
+        if (!tx) { const e = new Error("transaction not found on Base mainnet"); e.status = 404; throw e; }
+        let timestamp = null;
+        if (receipt?.blockNumber) {
+          const blk = await rpc(BASE_RPCS, "eth_getBlockByNumber", [receipt.blockNumber, false]).catch(() => null);
+          if (blk?.timestamp) timestamp = new Date(num(blk.timestamp) * 1000).toISOString();
+        }
+        const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+        const erc20Transfers = (receipt?.logs || [])
+          .filter((l) => l.topics?.[0]?.toLowerCase() === TRANSFER_TOPIC && l.topics.length >= 3)
+          .slice(0, 25)
+          .map((l) => {
+            const raw = BigInt(l.data && l.data !== "0x" ? l.data : "0x0");
+            const isUsdc = l.address?.toLowerCase() === USDC_BASE.toLowerCase();
+            return {
+              token: l.address,
+              ...(isUsdc ? { symbol: "USDC" } : {}),
+              from: "0x" + l.topics[1].slice(26),
+              to: "0x" + l.topics[2].slice(26),
+              amountRaw: raw.toString(),
+              ...(isUsdc ? { usdcAmount: Number(raw) / 1e6 } : {}),
+            };
+          });
+        const gasUsed = receipt?.gasUsed ? num(receipt.gasUsed) : null;
+        const gasPriceWei = receipt?.effectiveGasPrice ? BigInt(receipt.effectiveGasPrice) : (tx.gasPrice ? BigInt(tx.gasPrice) : null);
+        const effectiveGasPriceGwei = gasPriceWei !== null ? Number(gasPriceWei) / 1e9 : null;
+        const feeEth = receipt?.gasUsed && gasPriceWei !== null ? Number(BigInt(receipt.gasUsed) * gasPriceWei) / 1e18 : null;
+        const status = !receipt ? "pending" : receipt.status === "0x1" ? "success" : "reverted";
+        return c.json({
+          hash: tx.hash,
+          network: "base",
+          status,
+          blockNumber: receipt?.blockNumber ? num(receipt.blockNumber) : (tx.blockNumber ? num(tx.blockNumber) : null),
+          timestamp,
+          from: tx.from,
+          to: tx.to,
+          nonce: tx.nonce ? num(tx.nonce) : null,
+          valueWei: BigInt(tx.value || "0x0").toString(),
+          valueEth: Number(BigInt(tx.value || "0x0")) / 1e18,
+          gasLimit: tx.gas ? num(tx.gas) : null,
+          gasUsed,
+          effectiveGasPriceGwei,
+          feeEth,
+          erc20Transfers,
+          logCount: receipt?.logs?.length ?? 0,
+        });
       },
     },
   ],

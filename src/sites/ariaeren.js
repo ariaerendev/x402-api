@@ -240,5 +240,111 @@ export default {
         });
       },
     },
+    {
+      path: "/v1/url/inspect", price: "$0.002",
+      description: "Inspect any public HTTP or HTTPS URL for redirect chain, final status, security headers, and HTML OpenGraph and meta tags",
+      input: { url: "https://example.com" },
+      inputSchema: { properties: { url: { type: "string", description: "Public http:// or https:// URL to inspect" } }, required: ["url"] },
+      output: { inputUrl: "https://example.com", finalUrl: "https://example.com/", redirectCount: 0, redirectChain: [], status: 200, ok: true, contentType: "text/html; charset=UTF-8", contentLength: 1256, server: "cloudflare", latencyMs: 120, securityHeaders: { strictTransportSecurity: null, contentSecurityPolicy: null, xFrameOptions: null, xContentTypeOptions: null, referrerPolicy: null, accessControlAllowOrigin: null }, meta: { title: "Example Domain", description: null, canonical: null, lang: "en", robots: null, ogTitle: null, ogDescription: null, ogImage: null, twitterCard: null, favicon: null } },
+      handler: async (c) => {
+        const raw = (c.req.query("url") || "").trim();
+        const isPrivateHost = (h) => {
+          const host = h.toLowerCase().replace(/^\[|\]$/g, "");
+          if (host === "localhost" || host.endsWith(".local") || host.endsWith(".internal") || host === "::1") return true;
+          if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) return true;
+          if (/^(fc|fd|fe80)/i.test(host)) return true;
+          return false;
+        };
+        let cur;
+        try { cur = new URL(raw); } catch { return c.json({ error: "invalid url" }, 400); }
+        if (cur.protocol !== "http:" && cur.protocol !== "https:") return c.json({ error: "url must use http or https" }, 400);
+        if (isPrivateHost(cur.hostname)) return c.json({ error: "private or internal hosts are not allowed" }, 400);
+        const started = Date.now();
+        const redirectChain = [];
+        let res;
+        for (let hop = 0; hop <= 6; hop++) {
+          res = await fetch(cur.toString(), { method: "GET", redirect: "manual", headers: { "user-agent": "aigentra-x402-api/2.0 (+https://api.aigentra.xyz)", accept: "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8" }, signal: AbortSignal.timeout(6000) });
+          const loc = res.headers.get("location");
+          if (res.status >= 300 && res.status < 400 && loc && hop < 6) {
+            try { res.body?.cancel(); } catch {}
+            const next = new URL(loc, cur);
+            if ((next.protocol !== "http:" && next.protocol !== "https:") || isPrivateHost(next.hostname)) {
+              return c.json({ error: "redirect to disallowed host or scheme" }, 400);
+            }
+            redirectChain.push({ url: cur.toString(), status: res.status, location: next.toString() });
+            cur = next;
+            continue;
+          }
+          break;
+        }
+        const latencyMs = Date.now() - started;
+        const ct = res.headers.get("content-type") || null;
+        const cl = res.headers.get("content-length");
+        const securityHeaders = {
+          strictTransportSecurity: res.headers.get("strict-transport-security"),
+          contentSecurityPolicy: res.headers.get("content-security-policy"),
+          xFrameOptions: res.headers.get("x-frame-options"),
+          xContentTypeOptions: res.headers.get("x-content-type-options"),
+          referrerPolicy: res.headers.get("referrer-policy"),
+          accessControlAllowOrigin: res.headers.get("access-control-allow-origin"),
+        };
+        let meta = null;
+        if (ct && /text\/html|application\/xhtml/i.test(ct) && res.body) {
+          const reader = res.body.getReader();
+          const chunks = [];
+          let total = 0;
+          try {
+            while (total < 65536) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              chunks.push(value);
+              total += value.byteLength;
+            }
+          } finally { try { await reader.cancel(); } catch {} }
+          const buf = new Uint8Array(total);
+          let off = 0;
+          for (const ch of chunks) { buf.set(ch, off); off += ch.byteLength; }
+          const html = new TextDecoder("utf-8", { fatal: false }).decode(buf);
+          const pickMeta = (attr, val) => {
+            const re1 = new RegExp(`<meta[^>]+\\b${attr}\\s*=\\s*["']${val}["'][^>]+\\bcontent\\s*=\\s*["']([^"']*)["']`, "i");
+            const re2 = new RegExp(`<meta[^>]+\\bcontent\\s*=\\s*["']([^"']*)["'][^>]+\\b${attr}\\s*=\\s*["']${val}["']`, "i");
+            return (html.match(re1)?.[1] || html.match(re2)?.[1] || null)?.trim() || null;
+          };
+          const pickLink = (rel) => {
+            const re1 = new RegExp(`<link[^>]+\\brel\\s*=\\s*["'][^"']*\\b${rel}\\b[^"']*["'][^>]+\\bhref\\s*=\\s*["']([^"']*)["']`, "i");
+            const re2 = new RegExp(`<link[^>]+\\bhref\\s*=\\s*["']([^"']*)["'][^>]+\\brel\\s*=\\s*["'][^"']*\\b${rel}\\b[^"']*["']`, "i");
+            return (html.match(re1)?.[1] || html.match(re2)?.[1] || null)?.trim() || null;
+          };
+          meta = {
+            title: html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]?.replace(/\s+/g, " ").trim() || null,
+            description: pickMeta("name", "description"),
+            canonical: pickLink("canonical"),
+            lang: html.match(/<html[^>]+\blang\s*=\s*["']([^"']+)["']/i)?.[1]?.trim() || null,
+            robots: pickMeta("name", "robots"),
+            ogTitle: pickMeta("property", "og:title"),
+            ogDescription: pickMeta("property", "og:description"),
+            ogImage: pickMeta("property", "og:image"),
+            twitterCard: pickMeta("name", "twitter:card"),
+            favicon: pickLink("icon"),
+          };
+        } else {
+          try { res.body?.cancel(); } catch {}
+        }
+        return c.json({
+          inputUrl: raw,
+          finalUrl: cur.toString(),
+          redirectCount: redirectChain.length,
+          redirectChain,
+          status: res.status,
+          ok: res.ok,
+          contentType: ct,
+          contentLength: cl ? Number(cl) : null,
+          server: res.headers.get("server") || null,
+          latencyMs,
+          securityHeaders,
+          meta,
+        });
+      },
+    },
   ],
 };
