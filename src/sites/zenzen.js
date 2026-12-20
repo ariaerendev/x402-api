@@ -154,5 +154,74 @@ export default {
         });
       },
     },
+    {
+      path: "/v1/base/token", price: "$0.002",
+      description: "Inspect any ERC-20 token contract on Base mainnet: contract check, name, symbol, decimals, total supply, and optional holder balance",
+      input: { address: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" },
+      inputSchema: { properties: { address: { type: "string", description: "Base mainnet ERC-20 contract address (0x + 40 hex chars)" }, holder: { type: "string", description: "Optional wallet address (0x + 40 hex chars) to check token balance for" } }, required: ["address"] },
+      output: { address: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", network: "base", isContract: true, codeSizeBytes: 2500, name: "USD Coin", symbol: "USDC", decimals: 6, totalSupplyRaw: "3500000000000000", totalSupply: "3500000000" },
+      handler: async (c) => {
+        const addr = (c.req.query("address") || "").trim();
+        const holder = (c.req.query("holder") || "").trim();
+        if (!/^0x[0-9a-fA-F]{40}$/.test(addr)) return c.json({ error: "address must be a valid 0x EVM contract address" }, 400);
+        if (holder && !/^0x[0-9a-fA-F]{40}$/.test(holder)) return c.json({ error: "holder must be a valid 0x EVM address" }, 400);
+        const call = (data) => rpc(BASE_RPCS, "eth_call", [{ to: addr, data }, "latest"]).catch(() => null);
+        const decodeStr = (hex) => {
+          if (!hex || hex === "0x" || hex.length < 66) return null;
+          const clean = hex.slice(2);
+          try {
+            if (clean.length === 64) {
+              const bytes = new Uint8Array(32);
+              for (let i = 0; i < 32; i++) bytes[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+              return new TextDecoder("utf-8", { fatal: false }).decode(bytes).replace(/\0+$/g, "").trim() || null;
+            }
+            const offset = parseInt(clean.slice(0, 64), 16) * 2;
+            const len = parseInt(clean.slice(offset, offset + 64), 16);
+            if (!Number.isFinite(len) || len <= 0 || len > 512) return null;
+            const strHex = clean.slice(offset + 64, offset + 64 + len * 2);
+            const bytes = new Uint8Array(len);
+            for (let i = 0; i < len; i++) bytes[i] = parseInt(strHex.slice(i * 2, i * 2 + 2), 16);
+            return new TextDecoder("utf-8", { fatal: false }).decode(bytes).replace(/\0+$/g, "").trim() || null;
+          } catch { return null; }
+        };
+        const formatUnits = (raw, dec) => {
+          if (raw === null || dec === null || dec < 0 || dec > 36) return null;
+          const s = raw.toString().padStart(dec + 1, "0");
+          if (dec === 0) return s;
+          const whole = s.slice(0, -dec);
+          const frac = s.slice(-dec).replace(/0+$/, "");
+          return frac ? `${whole}.${frac}` : whole;
+        };
+        const [code, nameHex, symHex, decHex, supHex, balHex] = await Promise.all([
+          rpc(BASE_RPCS, "eth_getCode", [addr, "latest"]),
+          call("0x06fdde03"),
+          call("0x95d89b41"),
+          call("0x313ce567"),
+          call("0x18160ddd"),
+          holder ? call("0x70a08231000000000000000000000000" + holder.slice(2).toLowerCase()) : Promise.resolve(null),
+        ]);
+        const isContract = Boolean(code && code !== "0x");
+        const codeSizeBytes = isContract ? Math.floor((code.length - 2) / 2) : 0;
+        const decimals = decHex && decHex !== "0x" ? Number(BigInt(decHex)) : null;
+        const totalSupplyRaw = supHex && supHex !== "0x" ? BigInt(supHex) : null;
+        const holderBalRaw = holder && balHex && balHex !== "0x" ? BigInt(balHex) : null;
+        return c.json({
+          address: addr,
+          network: "base",
+          isContract,
+          codeSizeBytes,
+          name: decodeStr(nameHex),
+          symbol: decodeStr(symHex),
+          decimals: decimals !== null && decimals <= 36 ? decimals : null,
+          totalSupplyRaw: totalSupplyRaw !== null ? totalSupplyRaw.toString() : null,
+          totalSupply: formatUnits(totalSupplyRaw, decimals),
+          ...(holder ? {
+            holder,
+            holderBalanceRaw: holderBalRaw !== null ? holderBalRaw.toString() : null,
+            holderBalance: formatUnits(holderBalRaw, decimals),
+          } : {}),
+        });
+      },
+    },
   ],
 };

@@ -346,5 +346,73 @@ export default {
         });
       },
     },
+    {
+      path: "/v1/pkg/info", price: "$0.002",
+      description: "Fetch npm or PyPI package metadata including latest version, license, repository, deprecation status, dependencies count, and npm weekly downloads",
+      input: { ecosystem: "npm", name: "hono" },
+      inputSchema: { properties: { ecosystem: { type: "string", description: "Package registry: npm (default) or pypi" }, name: { type: "string", description: "Package name (e.g. hono, @x402/core, requests)" } }, required: ["name"] },
+      output: { ecosystem: "npm", name: "hono", version: "4.13.22", description: "Web framework built on Web Standards", license: "MIT", homepage: "https://hono.dev/", repository: "https://github.com/honojs/hono", deprecated: false, dependenciesCount: 0, weeklyDownloads: 5000000, source: "registry.npmjs.org" },
+      handler: async (c) => {
+        const eco = (c.req.query("ecosystem") || "npm").trim().toLowerCase();
+        const name = (c.req.query("name") || "").trim();
+        if (!["npm", "pypi"].includes(eco)) return c.json({ error: "ecosystem must be npm or pypi" }, 400);
+        if (!name || !/^[@a-zA-Z0-9._\/-]{1,128}$/.test(name) || name.includes("..")) return c.json({ error: "invalid package name" }, 400);
+        if (eco === "npm") {
+          const encoded = name.startsWith("@") ? "@" + name.slice(1).split("/").map(encodeURIComponent).join("/") : encodeURIComponent(name);
+          const metaUrl = name.startsWith("@")
+            ? `https://registry.npmjs.org/${encodeURIComponent(name)}`
+            : `https://registry.npmjs.org/${encoded}/latest`;
+          const [raw, dl] = await Promise.all([
+            getJson(metaUrl, { ttl: 300 }),
+            getJson(`https://api.npmjs.org/downloads/point/last-week/${encoded}`, { ttl: 300, retries: 0 }).catch(() => null),
+          ]);
+          const latestTag = raw?.["dist-tags"]?.latest;
+          const pkg = name.startsWith("@") && latestTag && raw?.versions?.[latestTag] ? raw.versions[latestTag] : raw;
+          if (!pkg?.name || !pkg?.version) { const e = new Error("package not found on npm"); e.status = 404; throw e; }
+          const repo = typeof pkg.repository === "string" ? pkg.repository : (pkg.repository?.url || null);
+          return c.json({
+            ecosystem: "npm",
+            name: pkg.name,
+            version: pkg.version,
+            description: pkg.description || null,
+            license: typeof pkg.license === "string" ? pkg.license : (pkg.license?.type || null),
+            homepage: pkg.homepage || null,
+            repository: repo ? repo.replace(/^git\+/, "").replace(/\.git$/, "") : null,
+            keywords: Array.isArray(pkg.keywords) ? pkg.keywords.slice(0, 15) : [],
+            deprecated: Boolean(pkg.deprecated),
+            deprecatedMessage: typeof pkg.deprecated === "string" ? pkg.deprecated : null,
+            dependenciesCount: Object.keys(pkg.dependencies || {}).length,
+            devDependenciesCount: Object.keys(pkg.devDependencies || {}).length,
+            peerDependenciesCount: Object.keys(pkg.peerDependencies || {}).length,
+            weeklyDownloads: typeof dl?.downloads === "number" ? dl.downloads : null,
+            engines: pkg.engines || null,
+            distTarball: pkg.dist?.tarball || null,
+            source: "registry.npmjs.org",
+          });
+        }
+        const d = await getJson(`https://pypi.org/pypi/${encodeURIComponent(name)}/json`, { ttl: 300 });
+        const info = d?.info;
+        if (!info?.name) { const e = new Error("package not found on PyPI"); e.status = 404; throw e; }
+        const files = Array.isArray(d?.urls) ? d.urls : [];
+        const latestUploadTime = files.map((f) => f.upload_time_iso_8601 || f.upload_time).filter(Boolean).sort().pop() || null;
+        return c.json({
+          ecosystem: "pypi",
+          name: info.name,
+          version: info.version,
+          summary: info.summary || null,
+          license: info.license || info.license_expression || null,
+          author: info.author || info.author_email || null,
+          homepage: info.home_page || info.project_urls?.Homepage || info.project_urls?.Source || null,
+          projectUrls: info.project_urls || {},
+          requiresPython: info.requires_python || null,
+          dependenciesCount: Array.isArray(info.requires_dist) ? info.requires_dist.length : 0,
+          keywords: info.keywords || null,
+          yanked: Boolean(info.yanked),
+          releaseCount: Object.keys(d?.releases || {}).length,
+          latestUploadTime,
+          source: "pypi.org",
+        });
+      },
+    },
   ],
 };

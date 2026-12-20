@@ -26,6 +26,10 @@ const get = (host) => (apps[host] ||= makeSite(defs.find((d) => d.host === host)
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    // Clients that copy paths out of Markdown/docs send a trailing backtick, quote or bracket (e.g. /v1/news/hn%60) and got 404.
+    // Rewrite to the clean path so they receive the normal x402 challenge.
+    const cleaned = url.pathname.replace(/(?:%60|`|%22|"|%27|'|%3E|%3C|\*|\)|\]|>)+$/i, "");
+    if (cleaned !== url.pathname && cleaned.startsWith("/v1/")) { url.pathname = cleaned; request = new Request(url.toString(), request); }
     const host = url.hostname;
     const def = defs.find((d) => d.host === host) || aigentra; // workers.dev and others fall back to the aigentra API
     let path = url.pathname;

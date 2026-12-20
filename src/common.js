@@ -244,6 +244,21 @@ export function makeSite(site) {
       ["crossref", "GET", "https://api.crossref.org/works?query=rag&rows=1&mailto=ariaerendev@gmail.com"],
       ["arxiv", "GET", "https://export.arxiv.org/api/query?search_query=all:rag&max_results=1"],
       ["osv", "POST", "https://api.osv.dev/v1/query"],
+      ["hn-algolia", "GET", "https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=1"],
+      ["hnrss", "GET", "https://hnrss.org/frontpage"],
+      ["lobsters", "GET", "https://lobste.rs/hottest.json"],
+      ["devto", "GET", "https://dev.to/api/articles?per_page=1"],
+      ["coindesk-rss", "GET", "https://www.coindesk.com/arc/outboundfeeds/rss/"],
+      ["cointelegraph-rss", "GET", "https://cointelegraph.com/rss"],
+      ["decrypt-rss", "GET", "https://decrypt.co/feed"],
+      ["bitcoinmagazine-rss", "GET", "https://bitcoinmagazine.com/.rss/full/"],
+      ["bitcoincom-rss", "GET", "https://news.bitcoin.com/feed/"],
+      ["blockworks-rss", "GET", "https://blockworks.co/feed"],
+      ["techcrunch-rss", "GET", "https://techcrunch.com/feed/"],
+      ["theverge-atom", "GET", "https://www.theverge.com/rss/index.xml"],
+      ["arstechnica-rss", "GET", "https://feeds.arstechnica.com/arstechnica/index"],
+      ["arxiv-api-latest", "GET", "https://export.arxiv.org/api/query?search_query=cat:cs.AI&sortBy=submittedDate&max_results=1"],
+      ["cloudflare-doh", "GET", "https://cloudflare-dns.com/dns-query?name=hnrss.org&type=A"],
     ];
     const out = {};
     await Promise.all(checks.map(async ([name, method, url]) => {

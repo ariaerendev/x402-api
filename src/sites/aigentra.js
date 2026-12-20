@@ -1,6 +1,7 @@
 import { NodeHtmlMarkdown } from "node-html-markdown";
 import { getJson, UA, args } from "../common.js";
 import { chatLarge, aiAnswer } from "./aigentra-extra.js";
+import { feedEndpoints } from "../feeds.js";
 
 const MAILTO = "ariaerendev@gmail.com";
 const stripTags = (t) => (t || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
@@ -153,15 +154,17 @@ export default {
     },
     {
       path: "/v1/news/hn", price: "$0.003",
-      description: "Search Hacker News stories (via Algolia) for a query: title, URL, points, comment count, author and time. Sort by relevance or date; up to 15 results. Good for tech news and developer sentiment checks.",
+      description: "Search Hacker News stories (via Algolia) for a query, or get the current front page when no query is given: title, URL, points, comment count, author and time. Sort by relevance or date; up to 15 results. Good for tech news and developer sentiment checks.",
       input: { q: "x402", sort: "date" },
       inputSchema: { properties: { q: { type: "string", description: "Search query" }, sort: { type: "string", enum: ["relevance", "date"], description: "Default relevance" }, limit: { type: "string", description: "1-15, default 10" } }, required: ["q"] },
       output: { query: "x402", count: 1, stories: [{ title: "Show HN", url: "https://example.com", points: 120, comments: 45, author: "user", createdAt: "2026-11-01T00:00:00Z", hnUrl: "https://news.ycombinator.com/item?id=1" }] },
       handler: async (c) => {
-        const q = (c.req.query("q") || "").trim(); if (!q || q.length > 200) return c.json({ error: "q required (max 200 chars)" }, 400);
+        const q = (c.req.query("q") || c.req.query("query") || "").trim(); if (q.length > 200) return c.json({ error: "q max 200 chars" }, 400);
         const limit = Math.min(Math.max(parseInt(c.req.query("limit") || "10", 10) || 10, 1), 15); const ep = c.req.query("sort") === "date" ? "search_by_date" : "search";
-        const d = await getJson(`https://hn.algolia.com/api/v1/${ep}?query=${encodeURIComponent(q)}&tags=story&hitsPerPage=${limit}`, { ttl: 120 });
-        return c.json({ query: q, count: d.hits.length, stories: d.hits.map((h) => ({ title: h.title, url: h.url, points: h.points, comments: h.num_comments, author: h.author, createdAt: h.created_at, hnUrl: `https://news.ycombinator.com/item?id=${h.objectID}` })), source: "Hacker News via Algolia" });
+        // No query (directory testers and agents often call without params): return the current Hacker News front page instead of a 400.
+        const d = q ? await getJson(`https://hn.algolia.com/api/v1/${ep}?query=${encodeURIComponent(q)}&tags=story&hitsPerPage=${limit}`, { ttl: 120 })
+          : await getJson(`https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=${limit}`, { ttl: 120 });
+        return c.json({ query: q || null, ...(q ? {} : { feed: "front_page" }), count: d.hits.length, stories: d.hits.map((h) => ({ title: h.title, url: h.url, points: h.points, comments: h.num_comments, author: h.author, createdAt: h.created_at, hnUrl: `https://news.ycombinator.com/item?id=${h.objectID}` })), source: "Hacker News via Algolia" });
       },
     },
     {
@@ -298,6 +301,7 @@ export default {
     },
     chatLarge,
     aiAnswer,
+    ...feedEndpoints,
   ],
   footer: "Data: DefiLlama, ECB (frankfurter.dev), OpenAlex, Hacker News (Algolia), Wikipedia. AI endpoints run on open models via Cloudflare Workers AI. Informational only, not financial advice.",
 };

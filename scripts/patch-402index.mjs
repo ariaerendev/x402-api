@@ -14,7 +14,7 @@ const CAT = { "/v1/embeddings": "ai/inference", "/v1/images/generations": "media
   "/v1/qr": "media/qrcode", "/v1/deps/advisories": "developer-tools/package-intelligence", "/v1/text/pii-redact": "tools/security", "/v1/text/injection-check": "tools/security",
   "/v1/food/barcode": "data/public-data", "/v1/id/prayer-times": "utility/time", "/v1/id/holidays": "utilities/calendar",
   "/v1/base/balance": "crypto/balances", "/v1/solana/balance": "crypto/balances", "/v1/base/gas": "blockchain/gas", "/v1/token/dex": "crypto/market-data",
-  "/v1/rekt/score": "crypto-security", "/v1/trending/boosted": "crypto/market-data", "/v1/new/profiles": "crypto/market-data", "/v1/rekt/search": "crypto/market-data" };
+  "/v1/rekt/score": "crypto-security", "/v1/trending/boosted": "crypto/market-data", "/v1/new/profiles": "crypto/market-data", "/v1/rekt/search": "crypto/market-data", "/v1/web/feeds": "real-time-data/news", "/v1/news/dev": "real-time-data/news", "/v1/news/crypto": "real-time-data/news", "/v1/news/tech": "real-time-data/news", "/v1/news/arxiv": "research/papers", "/v1/domain/intel": "tools/security", "/v1/url/inspect": "tools/security", "/v1/pkg/info": "developer-tools/package-intelligence", "/v1/base/tx": "crypto/transactions", "/v1/base/token": "crypto/market-data" };
 let ok = 0, bad = 0;
 for (const d of defs) {
   const r = await (await fetch("https://402index.io/api/v1/services?limit=100&q=" + d.host.split(".")[1])).json();
